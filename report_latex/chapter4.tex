@@ -1,0 +1,191 @@
+% =============================================================================
+%  CHAPTER 4: SYSTEM ARCHITECTURE & ENGINEERING IMPLEMENTATION
+% =============================================================================
+\chapter{System Architecture \& Engineering Implementation}
+\label{chap:implementation}
+
+\section{Design Philosophy: Single Shared Pipeline Core}
+
+A pervasive failure mode in applied ML engineering is benchmark-service skew: an evaluation notebook constructs one retrieval chain while the production API constructs another, invalidating offline leaderboard conclusions. DocQA Arena eliminates this skew by routing both \texttt{eval/run\_sweep.py} and \texttt{api/main.py} through a single class, \texttt{RAGPipeline}, defined in \texttt{src/pipeline.py}. Its engineering design rests on four principles:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Lazy Stage Construction.} Heavy components (\texttt{SentenceTransformer}, \texttt{CrossEncoder}, \texttt{BM25Retriever}, and \texttt{OpenAICompatibleGenerator}) are instantiated lazily via Python \texttt{@property} accessors. Importing \texttt{src} inside lightweight scripts or offline unit tests incurs zero model-load overhead.
+    \item \textbf{Environment-Virtualised Storage.} Every runtime artifact path (Chroma index, SQLite embedding cache, and sweep results) resolves relative to \texttt{DOCQA\_DATA\_DIR} (defaulting to the repository root, or \texttt{/kaggle/working} on Kaggle), allowing identical code to execute unchanged across local containers and cloud GPU notebooks.
+    \item \textbf{Explicit Per-Stage Latency Accounting.} Every call to \texttt{RAGPipeline.answer()} instruments retrieval, reranking, generation, and total request wall-clock time via \texttt{time.perf\_counter()} in milliseconds.
+    \item \textbf{Pre-Baked Container Inference.} The Docker image pre-downloads \texttt{BAAI/bge-small-en-v1.5} into \texttt{/models} at build time and holds a single \texttt{RAGPipeline} instance across the FastAPI \texttt{lifespan} so steady-state requests never pay the $\approx 11$~s cold model-initialisation cost.
+\end{enumerate}
+
+\section{Configuration Profiles}
+
+System behaviour is governed by declarative YAML profiles parsed into typed Python dataclasses (\texttt{AppConfig} and \texttt{PipelineConfig}) in \texttt{src/config.py}. Table~\ref{tab:config_profiles} summarises the three profiles provided in \texttt{configs/}.
+
+\begin{table}[h]
+\centering
+\caption{Declarative configuration profiles across local, GPU sweep, and offline test environments}
+\label{tab:config_profiles}
+\small
+\begin{tabularx}{\textwidth}{l l l X}
+\toprule
+\textbf{Profile} & \textbf{Embedder / Reranker} & \textbf{Device} & \textbf{Intended Role} \\
+\midrule
+\texttt{local.yaml} & \texttt{bge-small-en-v1.5} (384-d) / off & \texttt{cpu} & Production Docker service; relevance gate \textbf{on} ($\tau_{\text{top}}=0.66, \tau_{\text{chunk}}=0.60$). \\
+\texttt{kaggle.yaml} & \texttt{bge-m3} (1024-d) / \texttt{bge-reranker-v2-m3} & \texttt{cuda} & 18-config Cartesian sweep writing to \texttt{/kaggle/working}; gate \textbf{off}. \\
+\texttt{test.yaml} & \texttt{HashEmbedder} (64-d) / \texttt{Identity} & \texttt{cpu} & Offline CI test profile; \texttt{EchoGenerator} and heuristic judge; zero downloads. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Two-Tier Embedding Cache Architecture}
+\label{sec:embedding_cache}
+
+On CPU-only deployments, encoding an incoming query string with a transformer bi-encoder is the dominant retrieval bottleneck. To amortise repeated and benchmarked queries without introducing an external Redis dependency, \texttt{src/cache.py} implements \texttt{EmbeddingCache}: a thread-safe two-tier cache placing an in-process \texttt{OrderedDict} LRU cache ($2{,}048$ entries) in front of a persistent SQLite database configured in Write-Ahead Logging (\texttt{PRAGMA journal\_mode=WAL}) mode.
+
+Each entry is keyed by a cryptographic digest that binds both the model name and raw text:
+\begin{equation}
+\mathrm{key}(m, x) = \mathrm{SHA\text{-}256}\!\left(m \,\|\, \text{\texttt{0x00}} \,\|\, x\right).
+\label{eq:cache_key}
+\end{equation}
+Including the model identifier $m$ with a null-byte separator guarantees that switching embedding models (for instance, from \texttt{bge-small-en-v1.5} to \texttt{bge-m3}) can never serve stale vectors of mismatched dimension or geometry. Vectors are serialised as compact little-endian IEEE~754 \texttt{float32} binary blobs via Python's \texttt{struct.pack(f"<\{len(v)\}f", *v)} rather than JSON text, cutting storage footprint by roughly $4\times$ and eliminating JSON parsing overhead. Listing~\ref{lst:cache_impl} shows the core lookup path.
+
+\begin{lstlisting}[caption={Two-tier LRU + SQLite WAL embedding lookup in \texttt{src/cache.py}},label={lst:cache_impl}]
+def cache_key(model: str, text: str) -> str:
+    return hashlib.sha256(f"{model}\x00{text}".encode()).hexdigest()
+
+def get(self, model: str, text: str) -> list[float] | None:
+    if not self.enabled:
+        return None
+    key = cache_key(model, text)
+    with self._lock:
+        if key in self._memory:
+            self._memory.move_to_end(key)
+            self.hits += 1
+            return self._memory[key]
+    row = self._conn.execute(
+        "SELECT vector FROM embeddings WHERE key = ?", (key,)
+    ).fetchone()
+    if row is None:
+        with self._lock:
+            self.misses += 1
+        return None
+    vector = _unpack(row[0])
+    self._remember(key, vector)
+    with self._lock:
+        self.hits += 1
+    return vector
+\end{lstlisting}
+
+\section{Vector Store \& Collection Sharing}
+
+Dense embeddings are persisted in ChromaDB (\texttt{src/store.py}) using \texttt{PersistentClient} configured with \texttt{metadata=\{"hnsw:space": "cosine"\}}. Two architectural choices govern \texttt{ChromaStore}:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Cache-Controlled Embedding Injection.} Rather than delegating embedding computation to Chroma's built-in embedding function hook, \texttt{ChromaStore.add()} explicitly batches chunks (\texttt{batch\_size = 128}) through \texttt{self.embedder.embed()} and passes precomputed vectors via \texttt{collection.upsert()}. Every corpus chunk and query vector therefore passes through \texttt{EmbeddingCache}.
+    \item \textbf{Collection Keying for Sweep Efficiency.} Collections are named \texttt{\{chunker\}\_\_\{model\_tag\}} (e.g., \texttt{recursive\_\_bge-small-en-v1-5}). Because the retriever and reranker do not alter chunk boundaries, only \emph{three} Chroma collections are built during the entire 18-configuration sweep, and all six retriever/reranker combinations per chunker reuse the same persisted index.
+\end{enumerate}
+
+\section{Chunking and Retrieval Implementation Details}
+
+All three chunkers in \texttt{src/chunkers.py} operate on character slices of \texttt{Document.content} so \texttt{char\_start} and \texttt{char\_end} remain exact:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{\texttt{FixedSizeChunker}:} Slides a $W = 800$ character window with $O = 120$ overlap ($\Delta = 680$), producing 14 chunks on the payments corpus.
+    \item \textbf{\texttt{RecursiveChunker}:} Recursively splits along compiled regular expressions---Markdown headings \verb|\n(?=#{1,6}\s)|, blank paragraph lines \verb|\n\s*\n|, and sentence boundaries \verb|(?<=[.!?])\s+|---before greedily merging adjacent pieces up to $800$ characters, producing 15 heading-aligned chunks.
+    \item \textbf{\texttt{SemanticChunker}:} Extracts sentence spans, embeds every sentence, and starts a new chunk whenever cosine similarity to the running centroid drops below $\tau_{\text{sem}} = 0.62$ (subject to $W_{\min} = 200$ and $W_{\max} = 1{,}200$), producing 16 chunks.
+\end{itemize}
+
+Lexical retrieval (\texttt{BM25Retriever} in \texttt{src/retrievers.py}) is implemented in pure Python (~50 lines) rather than via an opaque external library, making TF saturation ($k_1 = 1.5$), length normalisation ($b = 0.75$), and Robertson--Sp\"arck~Jones IDF smoothing directly unit-testable. Listing~\ref{lst:bm25_score} shows the scoring loop.
+
+\begin{lstlisting}[caption={Okapi BM25 scoring kernel in \texttt{src/retrievers.py}},label={lst:bm25_score}]
+def score(self, query_tokens: list[str], idx: int) -> float:
+    if self.avg_len == 0:
+        return 0.0
+    tf = self.term_freqs[idx]
+    length = self.doc_lens[idx]
+    total = 0.0
+    for term in query_tokens:
+        freq = tf.get(term)
+        if not freq:
+            continue
+        num = freq * (self.k1 + 1)
+        den = freq + self.k1 * (1 - self.b + self.b * length / self.avg_len)
+        total += self.idf.get(term, 0.0) * num / den
+    return total
+\end{lstlisting}
+
+\section{FastAPI Microservice \& Docker Deployment}
+
+The live service is packaged via \texttt{docker-compose.yml} into two coordinated CPU-only containers: \texttt{docqa-api} (FastAPI + Uvicorn on port \texttt{8000})~\cite{tiangolo2024fastapi} and \texttt{docqa-ui} (Streamlit on port \texttt{8501}), sharing a read-only corpus mount (\texttt{./data:/app/data:ro}), a persistent index/cache mount (\texttt{./storage:/app/storage}), and a named HuggingFace model volume (\texttt{model\_cache}). Table~\ref{tab:api_endpoints} documents the REST endpoints exposed by \texttt{api/main.py} and validated by Pydantic schemas in \texttt{api/models.py}.
+
+\begin{table}[h]
+\centering
+\caption{FastAPI REST endpoints exposed by the \texttt{docqa-api} service}
+\label{tab:api_endpoints}
+\small
+\begin{tabularx}{\textwidth}{l l X}
+\toprule
+\textbf{Method \& Path} & \textbf{Schema} & \textbf{Function \& Returned Telemetry} \\
+\midrule
+\texttt{POST /ask} & \texttt{AskRequest} $\to$ \texttt{AskResponse} & Runs retrieval, optional rerank, relevance gate, and grounded LLM generation; returns answer, passages with \texttt{semantic\_score}, gate status, token counts, and stage latencies. \\
+\texttt{POST /search} & \texttt{SearchRequest} $\to$ \texttt{SearchResponse} & Executes retrieval + relevance gate without LLM generation; supports debugging retrieval independently. \\
+\texttt{POST /ingest} & \texttt{IngestRequest} $\to$ \texttt{IngestResponse} & Re-chunks corpus and upserts vectors into ChromaDB (optional collection reset). \\
+\texttt{GET /health} & \texttt{HealthResponse} & Docker healthcheck endpoint reporting active collection, chunk count, config, and embedding cache hit rate. \\
+\texttt{GET /metrics} & JSON summary & Exposes rolling 1,000-request latency percentiles ($p_{50}, p_{95}, p_{99}$) and cumulative cache hits/misses. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Live Web Interface Demonstration}
+
+The Streamlit client (\texttt{app.py}) materialises the project's core thesis visually: the generated answer (left column) sits directly alongside the numbered retrieved passages (right column), while per-stage timings, token counts, embedding cache hit rates, and relevance gate decisions appear explicitly underneath. A user cannot inspect the interface and mistake a fluent hallucination for grounded retrieval.
+
+Figure~\ref{fig:ui_in_scope} captures a live in-scope query on the containerised service (\emph{``What happens when a dispute is opened?''}). The sidebar confirms the production configuration (\texttt{recursive} chunker, \texttt{hybrid} retriever, \texttt{reranker: off}), 15 indexed chunks in \texttt{recursive\_\_bge-small-en-v1-5}, and an $87\%$ embedding cache hit rate across 23 cached vectors on disk. The model returns a concise, cited answer referencing passages \texttt{[1][2]} from \texttt{disputes.md} (\texttt{chars 261--953}, fused RRF score $0.033$, cosine similarity $0.766$).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{ui_in_scope.png}
+\caption{Live Streamlit UI answering an in-scope query (\emph{``What happens when a dispute is opened?''}). The answer with inline citations \texttt{[1][2]} is displayed alongside the exact retrieved source chunk (\texttt{disputes.md}, \texttt{sim 0.766}, \texttt{hybrid}), while the sidebar exposes active pipeline parameters and an $87\%$ embedding cache hit rate.}
+\label{fig:ui_in_scope}
+\end{figure}
+
+Figure~\ref{fig:ui_out_of_scope} demonstrates the Relevance Gate protecting the service against an out-of-scope query (\emph{``expalin democracy''}). Even though hybrid retrieval returns nearest-neighbour chunks from the payments corpus with an apparently normal RRF score ($\approx 0.033$), \texttt{RelevanceGate} inspects \texttt{semantic\_score} ($0.487 < \tau_{\text{top}} = 0.66$), blocks all passages, skips the LLM call completely, and displays both the deterministic refusal and the exact diagnostic threshold readout (\emph{``best similarity $0.487 < 0.66$. Nothing was sent to the model.''}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{ui_out_of_scope_gate.png}
+\caption{Live Streamlit UI blocking an out-of-scope query (\emph{``expalin democracy''}). The relevance gate intercepts the query because its maximum dense cosine similarity ($0.487$) falls below $\tau_{\text{top}} = 0.66$, preventing LLM hallucination and consuming zero generation tokens.}
+\label{fig:ui_out_of_scope}
+\end{figure}
+
+\section{Offline Deterministic Test Suite \& Module Inventory}
+
+To enable continuous integration without GPU access, HuggingFace downloads, or external API keys, \texttt{src/embeddings.py} provides \texttt{HashEmbedder} (a deterministic 64-dimensional MD5 token-hashing embedder) and \texttt{src/generate.py} provides \texttt{EchoGenerator}. Across 8 test suites in \texttt{tests/} (\texttt{test\_api.py}, \texttt{test\_cache.py}, \texttt{test\_chunkers.py}, \texttt{test\_golden.py}, \texttt{test\_metrics.py}, \texttt{test\_retrievers.py}, \texttt{test\_sweep.py}, plus \texttt{conftest.py}), 62 unit and integration test functions verify character-offset preservation, metric exactness, cache model-key isolation, FastAPI schema contracts, golden span resolution across all three chunkers, and sweep resumability. Table~\ref{tab:module_inventory} inventories the complete repository codebase.
+
+\begin{table}[H]
+\centering
+\caption{Complete DocQA Arena module inventory and responsibilities}
+\label{tab:module_inventory}
+\small
+\begin{tabularx}{\textwidth}{l X}
+\toprule
+\textbf{Module / Script} & \textbf{Core Responsibility} \\
+\midrule
+\texttt{src/types.py} & Frozen dataclasses (\texttt{Document}, \texttt{Chunk}, \texttt{RetrievalResult}, \texttt{GoldenExample}) and ordinal score maps. \\
+\texttt{src/config.py} & YAML loader, deep overrides, \texttt{DOCQA\_DATA\_DIR} virtualisation, Cartesian sweep expansion. \\
+\texttt{src/corpus.py} & Markdown corpus ingestion from \texttt{data/corpus/*.md} with deterministic document IDs. \\
+\texttt{src/chunkers.py} & Offset-preserving \texttt{FixedSizeChunker}, \texttt{RecursiveChunker}, and \texttt{SemanticChunker}. \\
+\texttt{src/cache.py} & Two-tier LRU + SQLite WAL raw-\texttt{float32} embedding cache keyed by $\mathrm{SHA\text{-}256}(\text{model}\parallel\text{text})$. \\
+\texttt{src/embeddings.py} & Lazy \texttt{SentenceTransformerEmbedder} with cache integration and offline \texttt{HashEmbedder}. \\
+\texttt{src/store.py} & Persistent ChromaDB HNSW cosine store with chunker+model collection sharing. \\
+\texttt{src/retrievers.py} & \texttt{VectorRetriever}, pure-Python \texttt{BM25Retriever}, and cosine-preserving \texttt{HybridRetriever}. \\
+\texttt{src/rerank.py} & Optional \texttt{CrossEncoderReranker} and test \texttt{IdentityReranker}. \\
+\texttt{src/gate.py} & Dual-threshold \texttt{RelevanceGate} reading \texttt{semantic\_score} to block out-of-scope queries. \\
+\texttt{src/generate.py} & OpenAI-compatible strict grounded generator and offline \texttt{EchoGenerator}. \\
+\texttt{src/pipeline.py} & Unified \texttt{RAGPipeline} orchestrating ingestion, retrieval, gating, generation, and timings. \\
+\texttt{eval/spans.py} & Golden CSV loader and fail-loud character-span resolver (\texttt{||} multi-hop support). \\
+\texttt{eval/metrics.py} & Precision@$k$, Recall@$k$, MRR, nDCG@$k$, Hit@$k$, and nearest-rank percentiles. \\
+\texttt{eval/judge.py} & Backoff-aware \texttt{LLMJudge}, \texttt{RagasJudge}, \texttt{HeuristicJudge}, and \texttt{JudgeUnavailable}. \\
+\texttt{eval/run\_sweep.py} & Resumable 18-config sweep runner with verdict caching and atomic JSON persistence. \\
+\texttt{api/main.py}, \texttt{app.py} & FastAPI HTTP service (\texttt{:8000}) and dual-pane Streamlit client (\texttt{:8501}). \\
+\texttt{scripts/*.py} & Ingestion, span check, threshold tuning, local latency benchmark, leaderboard, and plots. \\
+\bottomrule
+\end{tabularx}
+\end{table}

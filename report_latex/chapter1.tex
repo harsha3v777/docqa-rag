@@ -1,0 +1,91 @@
+% =============================================================================
+%  CHAPTER 1: INTRODUCTION
+% =============================================================================
+\chapter{Introduction}
+\label{chap:introduction}
+
+\section{Background and Motivation}
+
+Retrieval-Augmented Generation (RAG) has emerged as the dominant architectural paradigm for grounding Large Language Models (LLMs) in proprietary, domain-specific, or rapidly evolving document collections~\cite{lewis2020rag,gao2023rag_survey}. Rather than encoding all factual knowledge inside static model parameters via expensive pre-training or supervised fine-tuning, a RAG system indexes an external corpus into searchable text segments (chunks), retrieves the top-$k$ passages relevant to an incoming user query, and conditions an autoregressive generator on those passages at inference time. When deployed over technical API documentation, legal contracts, or financial policy manuals, RAG promises verifiable, citation-backed responses without retraining the underlying foundation model.
+
+In practice, however, building a trustworthy Document Question Answering (DocQA) service requires navigating a complex design space across three coupled stages: \emph{corpus chunking}, \emph{passage retrieval and reranking}, and \emph{grounded generation}. A single system typically embeds design decisions across chunk boundary heuristics (fixed windows, recursive structural splitting, or embedding-driven semantic segmentation), retrieval modalities (sparse lexical scoring, dense bi-encoder cosine similarity, or hybrid rank fusion), optional cross-encoder reranking, and prompt-level grounding constraints. Choosing among these alternatives on intuition alone---or evaluating them using a single end-to-end answer accuracy score---obscures where quality gains originate and where silent failure modes hide.
+
+The core motivation behind \textbf{DocQA Arena} is diagnostic observability. Two RAG pipelines can achieve identical end-to-end answer accuracy on a public or semi-familiar domain while behaving oppositely under the hood: one configuration may genuinely retrieve the authoritative evidence span and reason strictly from it, whereas another may fail to retrieve the evidence yet still produce a fluent, correct answer from the LLM's parametric pre-training memory. On an internal enterprise corpus that the generator has never seen, the latter configuration collapses completely, and an aggregate accuracy metric offers zero advance warning.
+
+\section{Limitations of Existing Approaches}
+
+Standard RAG implementations and ad-hoc evaluation scripts suffer from four recurring methodological and systems limitations:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Conflation of Retrieval Quality and Parametric Memory.} End-to-end evaluation metrics such as exact match, ROUGE, or single-score answer correctness treat the RAG pipeline as an opaque black box. When an LLM correctly answers a benchmark question despite irrelevant retrieved context, end-to-end accuracy rewards a broken retriever. Without scoring \emph{retrieval} against source spans independently of \emph{generation} correctness and context-only \emph{faithfulness}, engineers cannot distinguish a retrieval bottleneck from a generation-completeness bottleneck~\cite{es2024ragas}.
+
+    \item \textbf{Chunker-Coupled Ground-Truth Annotations.} Many retrieval benchmarks define ground truth by labelling fixed chunk identifiers (e.g., \texttt{chunk\_042}). The moment the chunking strategy or window size changes---say, from 800-character fixed windows to 1,200-character semantic segments---the chunk identifiers shift and the ground-truth labels become invalid, preventing fair cross-strategy comparisons.
+
+    \item \textbf{Uncalibrated Fusion Scores and Out-of-Scope Hallucination.} Retrievers always return their top-$k$ nearest chunks, even when a query is completely unrelated to the indexed corpus. When hybrid pipelines combine dense vector search and BM25 using Reciprocal Rank Fusion (RRF)~\cite{cormack2009rrf}, the resulting score $1/(k + \text{rank})$ encodes \emph{ordinal position} rather than \emph{absolute semantic relevance}. Thresholding on the RRF score therefore cannot distinguish an exact policy match from an out-of-scope query, causing the generator to fabricate plausible, cited hallucinations from the least-bad chunk.
+
+    \item \textbf{CPU Latency Bottlenecks and Non-Comparable Benchmarks.} On CPU-only production containers, computing a dense query embedding lies on the critical path of every request. Conversely, evaluating cross-encoder rerankers over dozens of pipeline configurations requires thousands of transformer forward passes, necessitating GPU execution. Benchmarks that conflate GPU batch sweep timings with interactive CPU service percentiles misrepresent real-world serving latency, while missing rate-limited LLM judge calls recorded as zero scores silently corrupt aggregate quality metrics.
+\end{enumerate}
+
+\section{The Dual-Stage Decoupled Evaluation Paradigm}
+
+To address these limitations systematically, DocQA Arena introduces a strict architectural separation between \emph{what is retrieved} and \emph{what is generated}, enforced over a single shared execution path (\texttt{RAGPipeline}) used identically by both the interactive microservice and the offline benchmark harness:
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Chunker-Independent Span Grounding.} Every golden benchmark example stores verbatim \texttt{evidence\_text} snippets (supporting multi-hop evidence via \texttt{||} delimiters) rather than fragile chunk IDs. At load time, snippets are resolved to exact character intervals $[s_g, e_g)$ in the source document, failing loudly if corpus drift occurs. A retrieved chunk is judged relevant if and only if its character span overlaps a golden evidence span, enabling fair, apples-to-apples comparison across \texttt{fixed}, \texttt{recursive}, and \texttt{semantic} chunkers.
+
+    \item \textbf{Orthogonal Metric Decomposition.} Retrieval is evaluated strictly against resolved character spans using Precision@$k$, Recall@$k$, Mean Reciprocal Rank (MRR), nDCG@$k$, Hit@$k$, and per-stage latency. Generation is evaluated independently by an LLM-as-a-judge~\cite{zheng2023judging} along two axes: \emph{correctness} (agreement with expected answer) and \emph{faithfulness} (strict support by retrieved context alone). Unavailable judge responses record \texttt{null} rather than $0.0$ and report explicit \texttt{judge\_coverage}.
+
+    \item \textbf{Cosine-Preserving Hybrid Fusion and Relevance Gating.} During hybrid RRF retrieval, the underlying dense cosine similarity is preserved in \texttt{semantic\_score} alongside the fused rank score. In live service mode, a calibrated dual-threshold relevance gate inspects \texttt{semantic\_score} to reject out-of-scope queries in $\approx 8$~ms prior to LLM invocation, while staying disabled during benchmark sweeps so retrieval recall remains unfiltered.
+\end{itemize}
+
+\section{Problem Statement}
+
+Given a domain-specific Markdown document corpus $\mathcal{D} = \{D_1, \dots, D_M\}$ and a benchmark set $\mathcal{Q} = \{(q_i, a_i^*, \mathcal{E}_i)\}_{i=1}^{N_q}$ where each query $q_i$ is paired with a reference answer $a_i^*$ and one or more verbatim evidence spans $\mathcal{E}_i$, the objective of this major project is to design, mathematically formalise, implement, and empirically validate a unified Document Q\&A system and benchmark harness that simultaneously:
+
+\begin{enumerate}[label=(\alph*)]
+    \item Preserves exact character-offset provenance across heterogeneous chunking strategies ($\mathcal{C} \in \{\text{fixed}, \text{recursive}, \text{semantic}\}$) so retrieval quality can be scored uniformly via span-overlap indicators.
+    \item Evaluates the full Cartesian sweep of $3 \text{ chunkers} \times 3 \text{ retrievers} \times 2 \text{ rerankers} = 18$ configurations with atomic disk persistence, resumable execution, and verdict caching.
+    \item Isolates cross-encoder reranking as an explicit, toggleable stage to quantify its marginal MRR gain against its end-to-end latency cost and downstream generation impact.
+    \item Eliminates redundant CPU embedding computation via a two-tier (in-process LRU + WAL-mode SQLite) vector cache keyed by $\mathrm{SHA\text{-}256}(\text{model} \parallel \text{text})$.
+    \item Prevents out-of-scope hallucinations in live serving through a data-calibrated cosine relevance gate ($\tau_{\text{top}} = 0.66$, $\tau_{\text{chunk}} = 0.60$) without contaminating benchmark retrieval measurements.
+\end{enumerate}
+
+\section{Research Objectives}
+
+The concrete research and engineering objectives of this project are summarised as follows:
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Offset-Preserving Corpus Ingestion.} Implement \texttt{FixedSizeChunker}, \texttt{RecursiveChunker}, and embedding-driven \texttt{SemanticChunker} with deterministic SHA-1 chunk IDs and zero-drift span validation across 31 golden questions.
+    \item \textbf{Unified Retrieval \& Fusion Engine.} Implement dense ChromaDB cosine retrieval, from-scratch Okapi BM25 ($k_1 = 1.5, b = 0.75$) with Robertson--Sp\"arck~Jones smoothed IDF, and Reciprocal Rank Fusion ($k = 60$) that retains raw cosine similarities for downstream gating.
+    \item \textbf{Dual-Environment Reproducibility.} Architect \texttt{RAGPipeline} with environment-driven path virtualisation (\texttt{DOCQA\_DATA\_DIR}) so identical pipeline logic executes across GPU Kaggle sweeps (\texttt{BAAI/bge-m3} + \texttt{BAAI/bge-reranker-v2-m3}) and CPU-only Docker containers (\texttt{BAAI/bge-small-en-v1.5}).
+    \item \textbf{Statistical \& Failure-Mode Analysis.} Quantify retrieval quality, Wilson 95\% confidence intervals on generation outcomes, retrieval-to-generation correlation, prompt token budgets, and specific failure modes across the 17 completed sweep configurations.
+    \item \textbf{Production Microservice \& Diagnostic UI.} Deliver a containerised FastAPI backend and dual-pane Streamlit client that exposes retrieved passages, similarity scores, gate decisions, and stage-wise latencies alongside every answer.
+\end{itemize}
+
+\section{Major Contributions}
+
+The principal contributions of this work are:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Diagnostic Separation of Retrieval and Generation.} Empirical proof on a synthetic payments API corpus that cross-encoder reranking improves MRR in $8/8$ matched pairs ($+0.091$ mean gain, reaching $0.984$ MRR) while delivering only $+0.034$ mean correctness gain at $67\times$ retrieval latency ($859$~ms vs.\ $8$~ms), exposing why reranking should remain opt-in for interactive paths.
+
+    \item \textbf{Discovery of Semantic Chunking Regression.} Quantitative demonstration that embedding-based semantic chunking---despite higher indexing cost---ranked last on both MRR ($0.903$) and correctness ($0.815$), notably causing \texttt{semantic\_\_vector\_\_norerank} to drop to $0.710$ correctness by separating definitions from qualifying sentences.
+
+    \item \textbf{Causal Verification of Retrieval-Induced Unfaithfulness.} Identification that BM25 is the sole retriever with sub-1.0 Recall@$5$ ($0.957$ mean), and that the lowest-faithfulness configuration (\texttt{fixed\_\_bm25\_\_norerank}, $0.887$) coincides with the lowest recall ($0.903$), which cross-encoder reranking restores to $0.952$.
+
+    \item \textbf{Cosine-Preserving RRF Relevance Gate.} Formulation and empirical calibration of a dual-threshold cosine gate ($\tau_{\text{top}} = 0.66$, $\tau_{\text{chunk}} = 0.60$) that resolves RRF's rank-invariance limitation, admitting $31/31$ in-scope queries and rejecting $11/12$ out-of-scope queries in $\approx 8$~ms with zero LLM tokens.
+
+    \item \textbf{Two-Tier Embedding Cache \& Containerised Deployment.} Engineering of a thread-safe LRU + SQLite WAL raw-\texttt{float32} embedding cache that halves CPU retrieval latency across all percentiles ($p_{50}$: $54.8\to 26.0$~ms; $p_{95}$: $99.2\to 48.5$~ms), validated alongside an offline 62-test suite.
+\end{enumerate}
+
+\section{Report Organisation}
+
+The remainder of this report is organised into five further chapters:
+
+\begin{description}[leftmargin=!,labelwidth=3cm]
+    \item[Chapter~\ref{chap:literature_review}] reviews the theoretical foundations of document chunking, lexical BM25 scoring, dense bi-encoder retrieval, Reciprocal Rank Fusion, cross-encoder reranking, and dual-stage RAG evaluation metrics.
+    \item[Chapter~\ref{chap:mathematical_framework}] presents the formal mathematical specification of DocQA Arena, including span-overlap ground truth, cosine-preserving hybrid RRF, two-stage relevance gating, LLM-judge ordinal scoring, and the resumable sweep protocol.
+    \item[Chapter~\ref{chap:implementation}] details the software architecture, two-tier SQLite/LRU embedding cache, ChromaDB collection sharing, FastAPI and Streamlit microservice design, live UI behaviour, and the deterministic offline test harness.
+    \item[Chapter~\ref{chap:results}] analyses the 17-configuration Kaggle~T4 benchmark sweep, reranker trade-offs, main-effect factor analysis, Wilson confidence intervals, failure-mode taxonomy, relevance gate calibration, and CPU caching benchmarks.
+    \item[Chapter~\ref{chap:conclusion}] synthesises key findings, discusses methodological limitations and threats to validity, and outlines future research directions.
+\end{description}

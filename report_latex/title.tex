@@ -1,0 +1,173 @@
+%============================================================
+% FRONT MATTER: Title Page, Certificate, Acknowledgement, Self Declaration,
+%               Abstract, Table of Contents, List of Tables, List of Figures
+%============================================================
+
+\pagenumbering{roman}
+
+%============================================================
+% TITLE PAGE
+%============================================================
+\begin{titlepage}
+\begin{center}
+
+\IfFileExists{logo.png}{\includegraphics[width=3cm]{logo.png}\\[0.5cm]}{\vspace*{0.5cm}}
+
+\vspace*{0.4cm}
+
+{\large\bfseries Major Project Report}\\[0.3cm]
+{\large on}\\[0.5cm]
+
+{\LARGE\bfseries DocQA Arena: Decoupling Retrieval,}\\[0.2cm]
+{\LARGE\bfseries Relevance Gating, and Grounded}\\[0.2cm]
+{\LARGE\bfseries Generation in Benchmark-Driven}\\[0.2cm]
+{\LARGE\bfseries Document Question Answering}\\[1.0cm]
+
+{\large\bfseries Bachelor of Technology}\\[0.2cm]
+{\normalsize In}\\[0.2cm]
+{\large\bfseries \DepartmentName}\\[1.3cm]
+
+\vfill
+
+\begin{flushleft}
+{\large\bfseries Submitted by:}\\[0.2cm]
+{\large\bfseries \AuthorOne\ (\RollOne)}\\[0.2cm]
+{\large\bfseries \AuthorTwo\ (\RollTwo)}\\[1.1cm]
+
+{\large\bfseries Supervised by:}\\[0.2cm]
+{\large\bfseries \SupervisorName}\\[0.1cm]
+{\normalsize \SupervisorDesignation}\\[1.3cm]
+\end{flushleft}
+
+\vfill
+
+{\large\bfseries \InstituteName}\\[0.1cm]
+{\normalsize \InstituteLocation}
+
+\end{center}
+\end{titlepage}
+
+%============================================================
+% CERTIFICATE
+%============================================================
+\chapter*{CERTIFICATE}
+\addcontentsline{toc}{chapter}{Certificate}
+
+\vspace{0.5cm}
+
+This is to certify that the project entitled \textbf{``\ProjectTitle''} has been successfully carried out by \textbf{\AuthorOne\ (\RollOne)} and \textbf{\AuthorTwo\ (\RollTwo)} under my supervision and guidance.
+
+\vspace{0.4cm}
+
+The work presented in this project is original and has been submitted in partial fulfillment of requirements.
+
+\vspace{0.4cm}
+
+This work has not been presented, either in whole or in part, for the award of any other degree or diploma to this or any other institution.
+
+\vspace{2.5cm}
+
+\noindent
+\begin{tabular}{@{}l}
+{\large\bfseries \SupervisorName}\\[0.1cm]
+\textbf{Supervisor}\\[0.1cm]
+\InstituteShort\\[0.6cm]
+\textbf{Date:}
+\end{tabular}
+
+\newpage
+
+%============================================================
+% ACKNOWLEDGEMENT
+%============================================================
+\chapter*{ACKNOWLEDGEMENT}
+\addcontentsline{toc}{chapter}{Acknowledgement}
+
+The successful accomplishment of this research project was not possible without the guidance, assistance, and encouragement of many people who have contributed their time, knowledge, and intellectual input to the process of developing this project. We seize this opportunity to thank each and every one of them.
+
+Our heartfelt gratitude goes out to our project guide, \textbf{\SupervisorName}, \SupervisorDesignation, for continuous guidance, valuable suggestions, and encouraging inputs throughout the design, experimentation, and engineering phases of this project. Insights on reproducible retrieval evaluation, latency instrumentation, and grounded neural text generation were instrumental in shaping this work.
+
+Our sincerest thanks go to the \InstituteShort\ for providing the academic environment and computational infrastructure required to conduct this research.
+
+Lastly, we thank our colleagues and peers who created a collaborative environment of intellectual discussion and whose constructive feedback strengthened the empirical evaluation and software architecture.
+
+\vspace{2cm}
+\begin{flushright}
+\textbf{\AuthorOne\ (\RollOne)}\\
+\textbf{\AuthorTwo\ (\RollTwo)}
+\end{flushright}
+
+\newpage
+
+%============================================================
+% SELF DECLARATION
+%============================================================
+\chapter*{SELF DECLARATION}
+\addcontentsline{toc}{chapter}{Self Declaration}
+
+It is hereby stated that the material used in this Project Report titled ``\ProjectTitle'' is entirely original and was carried out under the guidance of our faculty mentor \SupervisorName. Every effort has been made by us to maintain the required standard of research ethics throughout this project report. Any algorithm, dataset, model checkpoint, or previously published work mentioned or used in this project report has been duly acknowledged.
+
+It is also hereby stated that this project report has not been previously or simultaneously submitted, either in part or in its entirety, to any other university or institution for the purpose of receiving any academic degree or diploma. All software engineering, benchmarking, and analysis discussed in this project report were undertaken during this project period.
+
+\vspace{1.5cm}
+
+\noindent\textbf{Name:} \AuthorOne\ (\RollOne)\\
+\noindent\textbf{Name:} \AuthorTwo\ (\RollTwo)\\
+\textbf{Department:} Computer Science and Engineering\\
+\textbf{Institute:} \InstituteShort\\
+\textbf{Location:} \InstituteLocation
+
+\newpage
+
+%============================================================
+% ABSTRACT
+%============================================================
+\chapter*{ABSTRACT}
+\addcontentsline{toc}{chapter}{Abstract}
+\begingroup\setstretch{1.15}
+
+Retrieval-Augmented Generation (RAG) has become the standard paradigm for grounding Large Language Models (LLMs) in domain-specific corpora. However, evaluating a RAG system solely through end-to-end answer accuracy masks critical structural failures: two pipeline configurations can produce equally fluent answers while differing starkly in whether they retrieved the supporting evidence or hallucinated from parametric memory. Moreover, production RAG deployments face two operational failure modes often absent from offline benchmarks: high CPU query-embedding tail latency and confident hallucination on out-of-scope queries caused by rank-only fusion scoring.
+
+This project presents \textbf{DocQA Arena}, a containerised, benchmark-driven Document Question Answering system and evaluation harness engineered to measure \emph{retrieval} and \emph{generation} independently over a single unified pipeline (\texttt{RAGPipeline}). The architecture spans five integrated layers:
+(i)~Offset-preserving document chunking across three strategies (\emph{fixed}, \emph{recursive}, and embedding-based \emph{semantic} segmentation) paired with content-addressed SHA-1 identifiers and verbatim character-span resolution across a 31-question golden benchmark;
+(ii)~Dual-stream retrieval combining dense cosine similarity over ChromaDB with an exact Okapi BM25 lexical index ($k_1 = 1.5, b = 0.75$), fused via Reciprocal Rank Fusion ($\mathrm{RRF}$, $k = 60$) while preserving underlying cosine similarities (\texttt{semantic\_score});
+(iii)~Optional cross-encoder reranking (\texttt{BAAI/bge-reranker-v2-m3}) isolated as an explicit configuration axis so its marginal quality gain and latency cost are measured separately;
+(iv)~A two-tier query embedding cache (in-process LRU backed by WAL-mode SQLite with raw IEEE~754 \texttt{float32} packing) and a calibrated dual-threshold relevance gate ($\tau_{\text{top}} = 0.66$, $\tau_{\text{chunk}} = 0.60$) that intercepts out-of-scope queries prior to LLM invocation; and
+(v)~An LLM-as-a-judge evaluation harness scoring \emph{correctness} and \emph{faithfulness} separately on $\{0, 0.5, 1\}$ ordinal scales with explicit \texttt{null} non-response tracking and 95\% Wilson confidence intervals.
+
+Across 17 completed configurations of a 3\,$\times$\,3\,$\times$\,2 grid sweep executed on an NVIDIA~T4 GPU (\texttt{BAAI/bge-m3} + \texttt{llama-3.1-8b-instant}), cross-encoder reranking improved Mean Reciprocal Rank (MRR) in 8 of 8 matched pairs (mean gain $+0.091$, peaking at $0.984$ for \texttt{recursive + cross-encoder}), while incurring a $67\times$ retrieval latency penalty ($859$~ms mean reranking vs.\ $8$~ms retrieval) and yielding only $+0.034$ mean correctness gain. Notably, semantic chunking ranked last on both retrieval ($0.903$ MRR) and correctness ($0.815$), while correctness minus faithfulness remained negative in all 17 configurations (mean $-0.120$), confirming strict prompt grounding. Locally, on a CPU-only Docker service (\texttt{BAAI/bge-small-en-v1.5}), warm embedding caching reduced retrieval latency by over $50\%$ across every percentile ($p_{50}$: $54.8\to 26.0$~ms; $p_{95}$: $99.2\to 48.5$~ms), and the relevance gate blocked $11/12$ out-of-scope queries in $\approx 8$~ms with zero LLM token consumption while admitting $31/31$ in-scope queries.
+
+\vspace{0.2cm}
+\noindent\textbf{Keywords:} Retrieval-Augmented Generation (RAG), Hybrid Search, Reciprocal Rank Fusion, Okapi BM25, Cross-Encoder Reranking, Relevance Gating, Embedding Cache, LLM-as-a-Judge, Faithfulness, Mean Reciprocal Rank.
+\endgroup
+
+\newpage
+
+%============================================================
+% TABLE OF CONTENTS
+%============================================================
+\begingroup
+\small
+\setstretch{1.0}
+\setlength{\parskip}{0pt}
+\tableofcontents
+\endgroup
+\newpage
+
+%============================================================
+% LIST OF TABLES
+%============================================================
+\begingroup\setstretch{1.0}\setlength{\parskip}{0pt}
+\listoftables
+\endgroup
+\addcontentsline{toc}{chapter}{List of Tables}
+\newpage
+
+%============================================================
+% LIST OF FIGURES
+%============================================================
+\begingroup\setstretch{1.0}\setlength{\parskip}{0pt}
+\listoffigures
+\endgroup
+\addcontentsline{toc}{chapter}{List of Figures}
+\newpage

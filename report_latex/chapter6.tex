@@ -1,0 +1,50 @@
+% =============================================================================
+%  CHAPTER 6: CONCLUSION & FUTURE DIRECTIONS
+% =============================================================================
+\chapter{Conclusion \& Future Directions}
+\label{chap:conclusion}
+
+\section{Summary of Achievements}
+
+This project designed, mathematically formalised, engineered, and empirically evaluated \textbf{DocQA Arena}---a containerised Document Question Answering service paired with a decoupled retrieval-and-generation benchmark harness. By routing live HTTP serving and multi-configuration evaluation through a single \texttt{RAGPipeline} core, the project demonstrates how diagnostic instrumentation turns opaque RAG tuning into reproducible engineering trade-offs.
+
+\subsection{Methodological and Algorithmic Contributions}
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Chunker-Independent Span Grounding.} Encoding golden evidence as verbatim substrings resolved to exact document character intervals $[s_g, e_g)$ enabled an apples-to-apples comparison across \texttt{fixed}, \texttt{recursive}, and \texttt{semantic} chunkers without brittle chunk-ID relabelling, while failing loudly on corpus drift.
+    \item \textbf{Cosine-Preserving Hybrid RRF.} Preserving dense bi-encoder cosine similarity (\texttt{semantic\_score}) inside Reciprocal Rank Fusion resolved the rank-invariance blindness of $1/(60+\text{rank})$, enabling an explicit $\approx 8$~ms out-of-scope relevance gate without sacrificing hybrid rank fusion.
+    \item \textbf{Decoupled Correctness and Faithfulness Evaluation.} Separating retrieval IR scoring from LLM-as-a-judge correctness and context-only faithfulness---while recording rate-limit outages as \texttt{null} with explicit \texttt{judge\_coverage}---prevented silent metric corruption and isolated retrieval failures from generation-completeness limits.
+\end{enumerate}
+
+\subsection{Engineering and Empirical Contributions}
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Quantified Reranker Trade-Off.} Across 17 completed configurations of the 18-run Kaggle~T4 sweep, cross-encoder reranking (\texttt{BAAI/bge-reranker-v2-m3}) improved MRR in $8/8$ matched pairs ($+0.091$ mean, reaching $0.984$) at a $67\times$ retrieval latency cost ($859$~ms vs.\ $8$~ms), yielding only $+0.034$ mean correctness gain because Recall@$5$ already saturated at $1.000$.
+    \item \textbf{Empirical Caution Against Naive Semantic Chunking.} Embedding-based semantic chunking ranked last on both MRR ($0.903$) and correctness ($0.815$), dropping \texttt{semantic\_\_vector\_\_norerank} to $0.710$ correctness by separating definitions from qualifying clauses.
+    \item \textbf{Verified CPU Caching \& Gated Serving.} The two-tier LRU + SQLite WAL raw-\texttt{float32} cache halved CPU retrieval latency across all percentiles ($p_{50}$: $54.8 \to 26.0$~ms; $p_{95}$: $99.2 \to 48.5$~ms), and the calibrated gate ($\tau_{\text{top}}=0.66$) blocked $11/12$ out-of-scope queries in $8$~ms while admitting $31/31$ in-scope queries.
+    \item \textbf{Reproducible Deployment \& Offline CI.} Delivered containerised FastAPI and Streamlit services alongside a deterministic 62-test offline suite (\texttt{HashEmbedder} + \texttt{EchoGenerator}).
+\end{enumerate}
+
+\section{Limitations and Threats to Validity}
+
+In keeping with rigorous empirical reporting, several limitations constrain generalisation of these results:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Small Single-Domain Corpus \& Saturation.} With three Markdown documents ($8{,}718$ characters, $14$--$16$ chunks) and $31$ golden questions, Recall@$5$ saturates at $1.000$ in $14/17$ configurations, and Wilson confidence intervals overlap across adjacent leaderboard rows. Differences under $\approx 0.05$ should be treated as statistical ties.
+    \item \textbf{Missing Sweep Cell \& Mixed Judge Models.} Configuration \texttt{fixed\_\_hybrid\_\_norerank} failed mid-run under Groq rate limits ($17/18$ complete). Furthermore, daily token quotas split judging between \texttt{llama-3.3-70b-versatile} ($\approx 200$ items) and \texttt{llama-3.1-8b-instant} ($\approx 290$ items), where the 8B judge evaluates outputs from the same 8B generator family.
+    \item \textbf{Cross-Model Threshold Transfer.} Sweep quality was measured with \texttt{BAAI/bge-m3} on GPU, whereas the local service runs \texttt{BAAI/bge-small-en-v1.5} on CPU. Cosine similarity distributions differ across embedding models; the $\tau_{\text{top}} = 0.66$ threshold calibrated over 12 negative probes is specific to \texttt{bge-small-en-v1.5} on this corpus and must be re-tuned via \texttt{scripts/tune\_threshold.py} after any corpus or embedder change.
+    \item \textbf{Ungated Pure-BM25 Serving \& Unmeasured Concurrency.} Because lexical BM25 scores are not bounded or calibrated across queries, \texttt{RelevanceGate} abstains when \texttt{semantic\_score} is absent. Service latency was measured single-threaded without concurrent load testing.
+\end{enumerate}
+
+\section{Future Research Directions}
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Contextual Chunk Enrichment.} Prepending document-level or surrounding-window LLM summaries to each chunk prior to indexing~\cite{anthropic2024contextual} can resolve context-splitting regressions observed in semantic chunking and improve multi-hop recall on \texttt{dispute-efw-vs-rate}.
+    \item \textbf{Cross-Encoder Gating for High-Stakes Queries.} Replacing or cascading the bi-encoder threshold with a calibrated cross-encoder gate on borderline queries ($0.60 \le s_{\max} \le 0.72$) could separate adversarial lexical overlaps (such as the $0.720$ gym-refund query) without paying $859$~ms on every request.
+    \item \textbf{Larger Multi-Domain Benchmarks \& Significance Testing.} Scaling the corpus to hundreds of heterogeneous technical documents with $200+$ multi-hop golden questions will break Recall@$5$ saturation and support paired bootstrap or McNemar hypothesis tests.
+    \item \textbf{Single-Judge Consensus \& Embedding-Model Sweeps.} Re-running verdict evaluation strictly under a frontier judge model and adding embedding model choice (\texttt{bge-small} vs.\ \texttt{bge-m3}) as an explicit sweep axis will directly validate GPU-to-CPU ranking transfer.
+\end{enumerate}
+
+\section{Concluding Remarks}
+
+DocQA Arena demonstrates that reliable Document Question Answering requires treating retrieval, gating, and generation as separately measurable engineering components rather than an undivided black box. By anchoring ground truth in character spans, preserving cosine calibration through hybrid rank fusion, caching CPU query embeddings, and enforcing strict faithfulness evaluation, the framework establishes a reproducible template for building and auditing production RAG systems.

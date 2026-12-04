@@ -1,0 +1,137 @@
+% =============================================================================
+%  CHAPTER 2: LITERATURE REVIEW & THEORETICAL FOUNDATIONS
+% =============================================================================
+\chapter{Literature Review \& Theoretical Foundations}
+\label{chap:literature_review}
+
+\section{Overview}
+
+This chapter establishes the information retrieval, natural language processing, and statistical evaluation foundations upon which DocQA Arena is constructed. We examine the progression of Retrieval-Augmented Generation (RAG) systems, formalise the three primary text segmentation paradigms, derive the Okapi BM25 lexical scoring model and dense bi-encoder cosine retrieval, analyse Reciprocal Rank Fusion (RRF) and cross-encoder reranking, and review rank-aware IR metrics alongside LLM-as-a-judge groundedness scoring.
+
+\section{Evolution of Retrieval-Augmented Document Question Answering}
+
+Open-domain and enterprise Question Answering (QA) evolved from purely extractive reading comprehension models to parametric sequence-to-sequence LLMs, and subsequently to Retrieval-Augmented Generation~\cite{lewis2020rag}. While modern LLMs store vast world knowledge in billions of parameters, parametric memory alone exhibits three well-documented pathologies in specialised domains: (i)~knowledge staleness when corpora update frequently, (ii)~inability to cite verifiable source spans, and (iii)~fluent hallucination when queried about private APIs or unseen policies.
+
+By conditioning generation on retrieved passages $C(q) = \{c_1, \dots, c_k\}$ drawn from an indexed corpus $\mathcal{D}$, RAG decouples domain knowledge storage from reasoning~\cite{karpukhin2020dpr,gao2023rag_survey}. Formally, marginalising over latent retrieved passages gives the conditional answer distribution:
+\begin{equation}
+P(y \mid q, \mathcal{D}) \approx \sum_{c \in \text{Top-}k(q, \mathcal{D})} P_{\text{ret}}(c \mid q) \, P_{\text{gen}}(y \mid q, c),
+\label{eq:rag_marginal}
+\end{equation}
+or, in standard prompt-concatenated RAG, a single joint generation pass $P_{\text{gen}}(y \mid q, c_1, \dots, c_k)$ conditioned on the ordered context list. Evaluating $P_{\text{ret}}$ and $P_{\text{gen}}$ separately is essential because errors in the retrieval prior $P_{\text{ret}}$ propagate directly into $P_{\text{gen}}$ yet can be masked by prior parametric knowledge.
+
+\section{Document Chunking Paradigms}
+\label{sec:lit_chunking}
+
+Long documents cannot be embedded as monolithic units due to transformer context-length limits and semantic dilution---averaging embeddings over heterogeneous topics blurs similarity to focused queries. Chunking partitions a document $D$ of length $|D|$ characters into ordered substrings $c_j = D[s_j : e_j]$ with character bounds $0 \le s_j < e_j \le |D|$.
+
+\subsection{Fixed-Size Sliding Windows}
+
+Fixed-size chunking slides a window of width $W$ characters with overlap $O$ ($0 \le O < W$) and stride $\Delta = W - O$:
+\begin{equation}
+s_j = j (W - O), \qquad e_j = \min(s_j + W, |D|), \qquad j = 0, 1, \dots
+\label{eq:fixed_chunking}
+\end{equation}
+Overlap $O > 0$ mitigates boundary truncation where a clause spans two adjacent windows. Although fixed chunking ignores syntactic and structural boundaries---frequently splitting mid-sentence---its uniform window density avoids creating tiny isolated fragments.
+
+\subsection{Recursive Boundary-Preserving Splitting}
+
+Recursive chunking imposes a hierarchy of structural delimiters $\mathcal{S} = (r_0, r_1, \dots, r_{L-1})$ ordered from coarsest to finest (e.g., Markdown headings, blank paragraph lines, sentence terminators, and finally character-level hard cuts). A segment $[s, e)$ exceeding $W$ characters is split using the coarsest delimiter present; sub-segments smaller than $W$ are subsequently greedily coalesced up to $W$ so small paragraphs are not emitted as fragmented slivers. Crucially, preserving exact $(s_j, e_j)$ indices into the raw document string guarantees offset traceability without string reconstruction errors.
+
+\subsection{Embedding-Based Semantic Segmentation}
+
+Semantic chunking~\cite{kamradt2024semantic} replaces syntactic heuristics with topical coherence in embedding space. A document is first segmented into sentence spans $\{(u_t, v_t)\}_{t=1}^T$ and each sentence is mapped to a unit-normalised vector $\mathbf{e}_t \in \mathbb{R}^d$. Consecutive sentences are grouped into a running window whose centroid vector $\bar{\mathbf{w}}_t$ is updated online; a boundary is triggered whenever cosine similarity falls below a threshold $\tau_{\text{sem}}$ (provided minimum size $W_{\min}$ is satisfied) or maximum size $W_{\max}$ is exceeded:
+\begin{equation}
+\text{split at } t \iff \left( \frac{\bar{\mathbf{w}}_{t-1}^\top \mathbf{e}_t}{\|\bar{\mathbf{w}}_{t-1}\|_2 \, \|\mathbf{e}_t\|_2} < \tau_{\text{sem}} \ \land\ (e_{t-1} - s_{\text{cur}}) \ge W_{\min} \right) \ \lor\ (e_t - s_{\text{cur}} > W_{\max}).
+\label{eq:semantic_chunking}
+\end{equation}
+While intuitively appealing, semantic chunking incurs $O(T)$ embedding passes at ingestion time and risks isolating a short topic-transition sentence from its qualifying constraints, as observed empirically in Chapter~\ref{chap:results}.
+
+\section{Lexical Retrieval: Okapi BM25}
+
+Sparse lexical retrieval scores query-chunk pairs using exact token overlap weighted by term rarity and document length. Under the probabilistic relevance framework of Robertson and Zaragoza~\cite{robertson2009bm25}, given a corpus of $N$ chunks with average token length $\bar{\ell}$, the Okapi BM25 score of chunk $c$ for tokenized query $q = (t_1, \dots, t_m)$ is:
+\begin{equation}
+\mathrm{BM25}(q, c) = \sum_{t \in q} \mathrm{IDF}(t) \cdot \frac{f(t, c) \cdot (k_1 + 1)}{f(t, c) + k_1 \left(1 - b + b \cdot \dfrac{|c|}{\bar{\ell}}\right)},
+\label{eq:bm25}
+\end{equation}
+where $f(t, c)$ is the term frequency of $t$ in chunk $c$, $|c|$ is the chunk token count, $k_1 > 0$ controls term-frequency saturation (preventing repeated keywords from dominating linearly), and $b \in [0, 1]$ controls document-length normalisation. The inverse document frequency follows the smoothed Robertson--Sp\"arck~Jones formulation with a small positive floor $\varepsilon = 10^{-6}$:
+\begin{equation}
+\mathrm{IDF}(t) = \max\!\left(\ln\!\left(\frac{N - \mathrm{df}(t) + 0.5}{\mathrm{df}(t) + 0.5} + 1\right),\ \varepsilon\right),
+\label{eq:bm25_idf}
+\end{equation}
+where $\mathrm{df}(t)$ is the number of chunks containing term $t$. BM25 excels on exact identifiers, API field names (e.g., \texttt{evidence\_details.due\_by}), and rare error codes, but fails completely when queries use synonyms absent from the chunk text (vocabulary mismatch).
+
+\section{Dense Bi-Encoder Retrieval \& Vector Indexing}
+
+Dense bi-encoders~\cite{reimers2019sbert,karpukhin2020dpr} map queries and passages independently into a shared $d$-dimensional semantic embedding space via a transformer encoder $f_\theta: \Sigma^* \to \mathbb{R}^d$. When outputs are $\ell_2$-normalised ($\|\mathbf{v}\|_2 = 1$), cosine similarity reduces to an inner product:
+\begin{equation}
+\mathrm{sim}_{\cos}(q, c) = \frac{f_\theta(q)^\top f_\theta(c)}{\|f_\theta(q)\|_2 \, \|f_\theta(c)\|_2} = \mathbf{e}_q^\top \mathbf{e}_c \in [-1, 1],
+\label{eq:cosine_sim}
+\end{equation}
+corresponding directly to ChromaDB's cosine distance $d_{\cos}(q, c) = 1 - \mathbf{e}_q^\top \mathbf{e}_c$ indexed via Hierarchical Navigable Small World (HNSW) graphs~\cite{malkov2018hnsw,chromadb2024}. Bi-encoders resolve lexical mismatch and amortise passage encoding offline, requiring only a single forward pass for $f_\theta(q)$ at query time. In this project, two model scales from the BGE family are utilised: \texttt{BAAI/bge-m3} ($d=1024$)~\cite{chen2024bgem3} for the GPU benchmark sweep and \texttt{BAAI/bge-small-en-v1.5} ($d=384$)~\cite{xiao2023cpack} for low-footprint CPU serving.
+
+\section{Hybrid Fusion via Reciprocal Rank Fusion}
+
+Because sparse lexical matching and dense semantic similarity exhibit complementary failure modes, hybrid retrieval combines both ranked lists. Crucially, raw BM25 scores ($\in [0, \infty)$) and cosine similarities ($\in [-1, 1]$) inhabit incompatible, uncalibrated numerical scales, making naive linear score combinations sensitive to per-corpus weighting hyperparameters.
+
+Reciprocal Rank Fusion (RRF), introduced by Cormack, Clarke, and B\"uttcher~\cite{cormack2009rrf}, avoids score-scale calibration by fusing rankings strictly via ordinal positions:
+\begin{equation}
+\mathrm{RRF}(c; \mathcal{L}) = \sum_{r \in \mathcal{L}} \frac{1}{\kappa + \mathrm{rank}_r(c)},
+\label{eq:rrf}
+\end{equation}
+where $\mathcal{L} = \{\mathcal{L}_{\text{vec}}, \mathcal{L}_{\text{bm25}}\}$ denotes the constituent candidate lists (each fetched to depth $3k$) and $\kappa = 60$ is the standard damping constant. Documents ranked highly by both retrievers receive reinforcing contributions, while outliers are smoothed.
+
+\begin{remark}[Rank-Invariance Pitfall of RRF]
+While RRF requires zero per-corpus tuning, Equation~(\ref{eq:rrf}) is strictly \emph{query-relevance blind}: any rank-1 result in a single list receives $\approx 1/61 \approx 0.0164$ (or $2/61 \approx 0.0328$ when ranked first in both lists), regardless of whether the query is an exact match or completely out of scope. Preserving the underlying $\mathrm{sim}_{\cos}(q, c)$ alongside the RRF score is therefore mandatory for downstream out-of-scope gating.
+\end{remark}
+
+\section{Cross-Encoder Reranking vs. Bi-Encoder Efficiency}
+
+Bi-encoders encode $q$ and $c$ separately, compressing all token-level interactions into a single fixed-width vector bottleneck. A cross-encoder~\cite{nogueira2019passage} instead concatenates the query and candidate chunk into a joint transformer sequence $[\text{CLS}]\, q \,[\text{SEP}]\, c \,[\text{SEP}]$ and applies full cross-attention across all tokens before projecting the $[\text{CLS}]$ representation to a scalar relevance logit.
+
+While cross-encoders consistently yield sharper top-rank ordering, their computational cost scales linearly with the candidate pool size $M$: serving one query requires $M$ full transformer forward passes ($M = 20$ in DocQA Arena) rather than one bi-encoder pass plus fast vector/BM25 lookup. Across 31 queries and 18 sweep configurations, reranking incurs roughly $11{,}160$ cross-encoder passes---justifying GPU execution for sweeps and careful latency accounting before enabling reranking in CPU-only services.
+
+\section{Evaluation Theory: Retrieval, Faithfulness, and Confidence}
+
+\subsection{Rank-Aware Information Retrieval Metrics}
+
+Given retrieved chunk IDs $R = (r_1, \dots, r_k)$ and ground-truth relevant IDs $G$, five standard metrics quantify retrieval efficacy~\cite{jarvelin2002cumulated}:
+\begin{align}
+\mathrm{Precision@}k &= \frac{|R_{1:k} \cap G|}{k}, \qquad
+\mathrm{Recall@}k = \frac{|R_{1:k} \cap G|}{|G|}, \label{eq:prec_rec}\\
+\mathrm{MRR} &= \frac{1}{|Q|} \sum_{q \in Q} \frac{1}{\min \{i : r_i^{(q)} \in G^{(q)}\}}, \qquad
+\mathrm{Hit@}k = \mathbb{I}\!\left[R_{1:k} \cap G \neq \emptyset\right], \label{eq:mrr_hit}\\
+\mathrm{nDCG@}k &= \frac{\mathrm{DCG@}k}{\mathrm{IDCG@}k}, \quad
+\mathrm{DCG@}k = \sum_{i=1}^{k} \frac{\mathbb{I}[r_i \in G]}{\log_2(i + 1)}, \quad
+\mathrm{IDCG@}k = \sum_{i=1}^{\min(|G|, k)} \frac{1}{\log_2(i + 1)}. \label{eq:ndcg}
+\end{align}
+When each question typically matches one primary evidence span ($|G| \approx 1$) and $k = 5$, $\mathrm{Precision@}5$ is bounded near $0.20$, making MRR and $\mathrm{nDCG@}5$ the primary discriminators of ranking quality.
+
+\subsection{Wilson Score Confidence Intervals}
+
+For small-sample binary or proportional outcomes ($n = 31$ golden queries), normal Wald intervals ($\hat{p} \pm z\sqrt{\hat{p}(1-\hat{p})/n}$) behave poorly near $\hat{p} \to 1$. The Wilson score interval~\cite{wilson1927probable} provides accurate 95\% coverage ($z = 1.96$) without boundary collapse:
+\begin{equation}
+\mathrm{CI}_{\text{Wilson}}(\hat{p}, n) = \frac{\hat{p} + \frac{z^2}{2n} \pm z \sqrt{\frac{\hat{p}(1-\hat{p})}{n} + \frac{z^2}{4n^2}}}{1 + \frac{z^2}{n}}.
+\label{eq:wilson_ci}
+\end{equation}
+
+\subsection{Decoupled Generation Scoring}
+
+Following the RAGAS and LLM-as-a-judge paradigms~\cite{es2024ragas,zheng2023judging}, generation quality is decomposed into \emph{correctness} (semantic equivalence of $\hat{a}$ to expected answer $a^*$) and \emph{faithfulness} (every factual claim in $\hat{a}$ entailed solely by retrieved context $C(q)$). Crucially, high correctness paired with low faithfulness signals parametric leakage rather than grounded retrieval.
+
+\begin{table}[h]
+\centering
+\caption{Comparison of RAG evaluation and retrieval paradigms addressed by DocQA Arena}
+\label{tab:lit_comparison}
+\small
+\begin{tabularx}{\textwidth}{l l X}
+\toprule
+\textbf{Paradigm / System} & \textbf{Granularity} & \textbf{Key Limitation Addressed by DocQA Arena} \\
+\midrule
+End-to-End QA Accuracy & Answer-only & Conflates parametric memory with retrieval success; masks broken retrievers. \\
+Chunk-ID IR Benchmarks & Chunker-locked & Labels break whenever chunk strategy or window size changes across sweeps. \\
+Naive Hybrid RRF & Rank-only & Encodes rank $1/(60+\text{rank})$, not absolute relevance; cannot block OOD queries. \\
+RAGAS-only Pipelines & Generation-heavy & Lacks isolated per-stage latency accounting and resumable grid sweeps. \\
+\textbf{DocQA Arena (Ours)} & \textbf{Dual-Stage + Gated} & \textbf{Span-overlap IR, cosine-preserving RRF gate, LRU/SQLite cache, LLM judge.} \\
+\bottomrule
+\end{tabularx}
+\end{table}

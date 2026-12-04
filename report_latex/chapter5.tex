@@ -1,0 +1,347 @@
+% =============================================================================
+%  CHAPTER 5: EXPERIMENTAL RESULTS & COMPARATIVE EVALUATION
+% =============================================================================
+\chapter{Experimental Results \& Comparative Evaluation}
+\label{chap:results}
+
+\section{Experimental Configuration}
+
+\subsection{Corpus and Golden Benchmark Dataset}
+
+All experiments evaluate a synthetic payments API documentation corpus stored in \texttt{data/corpus/} consisting of three Markdown documents totaling $8{,}718$ characters ($1{,}425$ words; roughly $2{,}800$--$2{,}991$ characters per document). Chunking the corpus yields $14$ chunks under \texttt{fixed}, $15$ chunks under \texttt{recursive}, and $16$ chunks under \texttt{semantic}.
+
+The golden benchmark (\texttt{eval/golden.csv}) comprises $N_q = 31$ hand-curated questions verified via \texttt{scripts/resolve\_spans.py} ($31/31$ clean span resolutions). Table~\ref{tab:corpus_golden} summarises the corpus and question distribution across documents and query types.
+
+\begin{table}[h]
+\centering
+\caption{Corpus statistics and 31-question golden benchmark breakdown}
+\label{tab:corpus_golden}
+\small
+\begin{tabular}{l r r c l r}
+\toprule
+\textbf{Document} & \textbf{Chars} & \textbf{Words} & \textbf{Golden Qs} & \textbf{Query Type} & \textbf{Count} \\
+\midrule
+\texttt{refunds.md} & $2{,}803$ & $464$ & $11$ & Factual & $16$ \\
+\texttt{disputes.md} & $2{,}924$ & $469$ & $11$ & Semantic (paraphrase) & $10$ \\
+\texttt{invoices.md} & $2{,}991$ & $492$ & $9$ & Keyword (exact terms) & $3$ \\
+ & & & & Multi-hop (\texttt{||} spans) & $2$ \\
+\midrule
+\textbf{Total} & \textbf{8,718} & \textbf{1,425} & \textbf{31} & \textbf{Total Questions} & \textbf{31} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Hardware, Model Checkpoints, and Sweep Coverage}
+
+Consistent with the project's environment separation policy, sweep quality and CPU serving latency are measured on their respective target hardware rather than conflating GPU batch timings with CPU interactive percentiles (Table~\ref{tab:eval_env}). Across the $3 \times 3 \times 2 = 18$ configuration grid, \textbf{17 of 18 configurations completed at 100\% judge coverage}; one configuration (\texttt{fixed\_\_hybrid\_\_norerank}) terminated mid-run due to a Groq generator API rate limit.
+
+\begin{table}[h]
+\centering
+\caption{Experimental hardware, models, and protocol parameters across GPU sweep and CPU service}
+\label{tab:eval_env}
+\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.7cm} >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Parameter} & \textbf{GPU Benchmark Sweep (\texttt{kaggle.yaml})} & \textbf{Local CPU Service (\texttt{local.yaml})} \\
+\midrule
+Hardware & Single NVIDIA T4 GPU ($\approx 1.5$~h sweep) & Intel Core i7-1255U @ 1.70~GHz, 16~GB RAM, Win11 \\
+Embedding Model & \texttt{BAAI/bge-m3} (1024-dim) & \texttt{BAAI/bge-small-en-v1.5} (384-dim) \\
+Reranker Model & \texttt{BAAI/bge-reranker-v2-m3} & Disabled by default (opt-in flag) \\
+Generator LLM & \texttt{llama-3.1-8b-instant} (Groq, $T=0$) & \texttt{llama-3.1-8b-instant} (Groq, $T=0$) \\
+Judge Models & \texttt{llama-3.3-70b-versatile} / \texttt{8b-instant} & N/A (live serving) \\
+Retrieval Depth & $k = 5$ ($20$ candidates if reranked) & $k = 5$ \\
+Relevance Gate & Disabled (unfiltered retrieval) & Enabled ($\tau_{\text{top}}=0.66$, $\tau_{\text{chunk}}=0.60$) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Overall Retrieval Leaderboard across 17 Configurations}
+
+Table~\ref{tab:leaderboard} reports the complete leaderboard sorted by Mean Reciprocal Rank (MRR), alongside Recall@$5$, nDCG@$5$, generation Correctness, generation Faithfulness, and Kaggle~T4 per-query retrieval/reranking latencies. Precision@$5$ is omitted from the main table because with one primary evidence span per query and $k=5$, its upper bound is $\approx 0.20$--$0.24$, compressing configurations into a narrow band.
+
+\begin{table}[H]
+\centering
+\caption{Complete 17-configuration leaderboard sorted by MRR (Kaggle T4 sweep, $n=31$ questions, 100\% judge coverage). Latency columns reflect mean T4 GPU time in milliseconds.}
+\label{tab:leaderboard}
+\scriptsize
+\begin{tabular}{r l r r r r r r r}
+\toprule
+\textbf{\#} & \textbf{Configuration Slug} & \textbf{Rec@5} & \textbf{MRR} & \textbf{nDCG@5} & \textbf{Corr.} & \textbf{Faith.} & \textbf{Retr.\ ms} & \textbf{Rerank ms} \\
+\midrule
+1  & \texttt{recursive\_\_hybrid\_\_cross-encoder}  & $1.000$ & $\mathbf{0.984}$ & $\mathbf{0.988}$ & $0.871$ & $0.984$ & $6.7$  & $815.1$ \\
+2  & \texttt{recursive\_\_vector\_\_cross-encoder}  & $1.000$ & $\mathbf{0.984}$ & $\mathbf{0.988}$ & $0.855$ & $0.984$ & $7.0$  & $808.9$ \\
+3  & \texttt{recursive\_\_bm25\_\_cross-encoder}    & $1.000$ & $\mathbf{0.984}$ & $\mathbf{0.988}$ & $0.887$ & $0.984$ & $0.1$  & $589.5$ \\
+4  & \texttt{fixed\_\_bm25\_\_cross-encoder}        & $1.000$ & $0.962$ & $0.972$ & $0.871$ & $0.952$ & $0.1$  & $684.0$ \\
+5  & \texttt{fixed\_\_hybrid\_\_cross-encoder}      & $1.000$ & $0.962$ & $0.972$ & $0.855$ & $0.952$ & $7.5$  & $864.6$ \\
+6  & \texttt{fixed\_\_vector\_\_cross-encoder}      & $1.000$ & $0.962$ & $0.972$ & $\mathbf{0.919}$ & $\mathbf{1.000}$ & $7.8$  & $1150.7$ \\
+7  & \texttt{semantic\_\_hybrid\_\_cross-encoder}   & $1.000$ & $0.952$ & $0.964$ & $0.855$ & $\mathbf{1.000}$ & $6.9$  & $1033.3$ \\
+8  & \texttt{semantic\_\_vector\_\_cross-encoder}   & $1.000$ & $0.952$ & $0.964$ & $0.855$ & $\mathbf{1.000}$ & $7.6$  & $1043.6$ \\
+9  & \texttt{semantic\_\_vector\_\_norerank}        & $1.000$ & $0.931$ & $0.948$ & $0.710$ & $0.984$ & $4.7$  & $0.0$ \\
+10 & \texttt{semantic\_\_bm25\_\_cross-encoder}     & $0.968$ & $0.919$ & $0.932$ & $0.855$ & $\mathbf{1.000}$ & $0.1$  & $737.2$ \\
+11 & \texttt{fixed\_\_vector\_\_norerank}           & $1.000$ & $0.911$ & $0.930$ & $\mathbf{0.919}$ & $\mathbf{1.000}$ & $5.0$  & $0.0$ \\
+12 & \texttt{recursive\_\_vector\_\_norerank}       & $1.000$ & $0.909$ & $0.928$ & $0.903$ & $0.968$ & $4.9$  & $0.0$ \\
+13 & \texttt{recursive\_\_hybrid\_\_norerank}       & $1.000$ & $0.876$ & $0.908$ & $0.871$ & $0.968$ & $76.6$ & $0.0$ \\
+14 & \texttt{semantic\_\_hybrid\_\_norerank}        & $1.000$ & $0.869$ & $0.902$ & $0.806$ & $0.984$ & $5.2$  & $0.0$ \\
+15 & \texttt{fixed\_\_bm25\_\_norerank}             & $0.903$ & $0.855$ & $0.868$ & $0.855$ & $0.887$ & $0.1$  & $0.0$ \\
+16 & \texttt{recursive\_\_bm25\_\_norerank}         & $0.935$ & $0.828$ & $0.856$ & $0.823$ & $0.935$ & $0.1$  & $0.0$ \\
+17 & \texttt{semantic\_\_bm25\_\_norerank}          & $0.935$ & $0.793$ & $0.829$ & $0.806$ & $0.968$ & $0.1$  & $0.0$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Figure~\ref{fig:retrieval_quality} visualises MRR and nDCG@$5$ across all 17 configurations, while Figures~\ref{fig:heatmap_mrr} and~\ref{fig:heatmap_recall} present two-dimensional heatmaps over $(\text{chunker}, \text{reranker}) \times \text{retriever}$. Recall@$5$ saturates at $1.000$ in 14 of 17 configurations because with 14--16 chunks and $k=5$, the top five candidates nearly always include the target chunk. Crucially, \textbf{all three sub-1.0 Recall@$5$ scores without reranking---plus \texttt{semantic\_\_bm25\_\_cross-encoder} at $0.968$---belong exclusively to BM25}, confirming that lexical matching alone misses semantic paraphrases.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{fig01_retrieval_quality.png}
+\caption{Retrieval quality (MRR and nDCG@$5$) across all 17 completed configurations. Cross-encoder reranked recursive pipelines occupy the top three positions at $\mathrm{MRR} = 0.984$ and $\mathrm{nDCG@}5 = 0.988$.}
+\label{fig:retrieval_quality}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig07_heatmap_mrr.png}
+    \caption{MRR heatmap}
+    \label{fig:heatmap_mrr}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig08_heatmap_recall.png}
+    \caption{Recall@$5$ heatmap}
+    \label{fig:heatmap_recall}
+\end{subfigure}
+\caption{Interaction heatmaps over $(\text{chunker}/\text{reranker}) \times \text{retriever}$. (a)~MRR rises uniformly across the top half when cross-encoder reranking is enabled. (b)~All sub-$1.0$ Recall@$5$ cells occur in the BM25 column.}
+\label{fig:heatmaps}
+\end{figure}
+
+\section{Cross-Encoder Reranking: Marginal Gains vs.\ Latency Penalty}
+
+Isolating the cross-encoder as an independent configuration flag enables exact paired comparisons across the 8 matched $(\text{chunker}, \text{retriever})$ pairings (excluding \texttt{fixed + hybrid}, where the unreranked run hit a rate limit). Table~\ref{tab:reranker_gain} and Figures~\ref{fig:reranker_effect}--\ref{fig:reranker_gain} show that cross-encoder reranking improved MRR in \textbf{8 of 8 matched pairs} with a mean gain of $\mathbf{+0.091}$.
+
+\begin{table}[h]
+\centering
+\caption{Matched-pair MRR gain from \texttt{BAAI/bge-reranker-v2-m3} cross-encoder reranking}
+\label{tab:reranker_gain}
+\small
+\begin{tabular}{l l r r r}
+\toprule
+\textbf{Chunker} & \textbf{Retriever} & \textbf{MRR (Off)} & \textbf{MRR (On)} & \textbf{MRR Gain ($\Delta$)} \\
+\midrule
+\texttt{recursive} & \texttt{bm25}   & $0.828$ & $0.984$ & $\mathbf{+0.156}$ \\
+\texttt{semantic}  & \texttt{bm25}   & $0.793$ & $0.919$ & $+0.126$ \\
+\texttt{recursive} & \texttt{hybrid} & $0.876$ & $0.984$ & $+0.108$ \\
+\texttt{fixed}     & \texttt{bm25}   & $0.855$ & $0.962$ & $+0.107$ \\
+\texttt{semantic}  & \texttt{hybrid} & $0.869$ & $0.952$ & $+0.083$ \\
+\texttt{recursive} & \texttt{vector} & $0.909$ & $0.984$ & $+0.075$ \\
+\texttt{fixed}     & \texttt{vector} & $0.911$ & $0.962$ & $+0.051$ \\
+\texttt{semantic}  & \texttt{vector} & $0.931$ & $0.952$ & $+0.021$ \\
+\midrule
+\multicolumn{2}{l}{\textbf{Mean across 8 pairs}} & $\mathbf{0.871}$ & $\mathbf{0.962}$ & $\mathbf{+0.091}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}[b]{0.52\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig02_reranker_effect.png}
+    \caption{MRR without vs.\ with reranker}
+    \label{fig:reranker_effect}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.46\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig03_reranker_gain.png}
+    \caption{Marginal MRR gain ($\Delta$)}
+    \label{fig:reranker_gain}
+\end{subfigure}
+\caption{Effect of cross-encoder reranking across chunker and retriever pairs. Reranking acts primarily as a repair mechanism for weak first-stage BM25 rankings ($+0.107$ to $+0.156$ MRR) while adding smaller increments ($+0.021$ to $+0.075$) atop strong dense vector retrieval.}
+\label{fig:reranker_pair_analysis}
+\end{figure}
+
+However, the Pareto frontier (Figure~\ref{fig:quality_vs_latency}) and latency decomposition (Figure~\ref{fig:latency_breakdown}) expose the steep operational cost of cross-attention reranking: on an NVIDIA~T4 GPU, mean reranking latency is \textbf{859~ms} (range $589.5$--$1{,}150.7$~ms across 20 candidates), compared against a mean first-stage retrieval latency of \textbf{8~ms} ($0.1$--$76.6$~ms). Reranking is therefore roughly two orders of magnitude ($\approx 67\times$ across overall config means, and $>100\times$ relative to dense vector lookup alone) slower than the stage it refines. On a CPU-only container, this penalty would multiply severalfold, justifying shipping the interactive service with reranking disabled by default.
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}[b]{0.49\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig04_quality_vs_latency.png}
+    \caption{MRR vs.\ log latency with Pareto frontier}
+    \label{fig:quality_vs_latency}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.49\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig11_latency_breakdown.png}
+    \caption{Retrieval vs.\ rerank latency breakdown}
+    \label{fig:latency_breakdown}
+\end{subfigure}
+\caption[Retrieval quality--latency trade-off and cross-encoder inference share on Kaggle~T4]{Retrieval quality--latency trade-off on Kaggle~T4. (a)~Configs~11 (fixed + vector, no rerank, $5.0$~ms, $\mathrm{MRR}=0.911$) and 9 (semantic + vector, no rerank, $4.7$~ms, $\mathrm{MRR}=0.931$) sit at the fast Pareto knee, whereas configs~3 and 1 buy $\mathrm{MRR}=0.984$ at $589$--$822$~ms. (b)~Cross-encoder inference accounts for $>98\%$ of retrieval-stage time whenever enabled.}
+\label{fig:latency_pareto}
+\end{figure}
+
+\section{Main-Effect Factor Analysis: Chunker, Retriever, and Reranker}
+
+Table~\ref{tab:factor_summary} and Figure~\ref{fig:factor_effects} aggregate metrics across each experimental factor. Three structural insights emerge:
+
+\begin{table}[h]
+\centering
+\caption{Factor-level mean performance across all 17 completed configurations}
+\label{tab:factor_summary}
+\small
+\begin{tabular}{l l r r r r r r}
+\toprule
+\textbf{Factor} & \textbf{Level} & \textbf{MRR} & \textbf{nDCG@5} & \textbf{Rec@5} & \textbf{Corr.} & \textbf{Faith.} & \textbf{Ret.\ Total ms} \\
+\midrule
+\multirow{3}{*}{Chunker}   & \texttt{fixed}     & $\mathbf{0.931}$ & $\mathbf{0.943}$ & $0.981$ & $\mathbf{0.884}$ & $0.958$ & $544.0$ \\
+                           & \texttt{recursive} & $0.927$ & $\mathbf{0.943}$ & $\mathbf{0.989}$ & $0.868$ & $0.970$ & $\mathbf{384.8}$ \\
+                           & \texttt{semantic}  & $0.903$ & $0.923$ & $0.984$ & $0.815$ & $\mathbf{0.989}$ & $473.1$ \\
+\midrule
+\multirow{3}{*}{Retriever} & \texttt{vector}    & $\mathbf{0.941}$ & $\mathbf{0.955}$ & $\mathbf{1.000}$ & $\mathbf{0.860}$ & $\mathbf{0.989}$ & $506.7$ \\
+                           & \texttt{hybrid}    & $0.929$ & $0.947$ & $\mathbf{1.000}$ & $0.852$ & $0.977$ & $563.2$ \\
+                           & \texttt{bm25}      & $0.890$ & $0.907$ & $0.957$ & $0.849$ & $0.954$ & $\mathbf{335.2}$ \\
+\midrule
+\multirow{2}{*}{Reranker}  & \texttt{cross-encoder} & $\mathbf{0.962}$ & $\mathbf{0.971}$ & $\mathbf{0.996}$ & $\mathbf{0.869}$ & $\mathbf{0.984}$ & $863.4$ \\
+                           & \texttt{none}          & $0.872$ & $0.896$ & $0.972$ & $0.837$ & $0.962$ & $\mathbf{12.1}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{fig09_factor_effects.png}
+\caption{Average MRR effect across chunker, retriever, and reranker levels (bars show factor means; black points plot individual configurations).}
+\label{fig:factor_effects}
+\end{figure}
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Semantic Chunking Regression.} Despite embedding every sentence during ingestion, \texttt{semantic} placed last on both retrieval ($\mathrm{MRR} = 0.903$) and correctness ($0.815$). Most strikingly, \texttt{semantic\_\_vector\_\_norerank} achieved strong retrieval ($\mathrm{MRR} = 0.931$) yet collapsed to the lowest correctness in the entire sweep ($0.710$). Inspecting chunk boundaries reveals that cosine topic-shift splitting frequently severed an opening definition from its qualifying conditions in the following sentence---producing a chunk that overlaps the golden span (scoring a retrieval hit) while omitting sufficient context for the generator.
+    \item \textbf{Causal Verification of Retrieval-Induced Unfaithfulness.} The lowest-faithfulness configuration in the sweep (\texttt{fixed\_\_bm25\_\_norerank}, $0.887$) is simultaneously the lowest-recall configuration ($0.903$). When BM25 failed to surface the evidence chunk, the generator received incomplete context and drifted from source text; adding cross-encoder reranking to that exact pairing restored Recall@$5$ to $1.000$ and faithfulness to $0.952$.
+    \item \textbf{Small-Corpus Parity Between Vector and Hybrid.} With only 14--16 chunks, \texttt{vector} already attained $1.000$ Recall@$5$ across all chunkers, leaving little missed-recall margin for RRF fusion to rescue. On larger heterogeneous corpora, hybrid fusion remains valuable for capturing rare exact identifiers.
+\end{enumerate}
+
+\section{Generation Evaluation, Confidence Intervals, and Failure Taxonomy}
+
+Figures~\ref{fig:corr_vs_faith} through~\ref{fig:prompt_tokens} examine generation behaviour and statistical uncertainty across the 17 configurations.
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig05_correctness_vs_faithfulness.png}
+    \caption{Correctness vs.\ faithfulness scatter}
+    \label{fig:corr_vs_faith}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.50\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig10_retrieval_vs_generation.png}
+    \caption{MRR vs.\ correctness correlation}
+    \label{fig:retr_vs_gen}
+\end{subfigure}
+\caption{(a)~Correctness vs.\ faithfulness across all 17 configurations (numbered per \texttt{config\_key.csv}); correctness minus faithfulness is negative in 17 of 17 runs (mean gap $-0.120$), proving zero ungrounded parametric leakage. (b)~Improving retrieval MRR correlates moderately with higher answer correctness, but reranking top-5 order yields only $+0.034$ mean correctness gain.}
+\label{fig:gen_scatter}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig06_generation_confidence_intervals.png}
+\caption{95\% Wilson confidence intervals ($n=31$) for generation Correctness and Faithfulness. Overlapping intervals confirm that differences of a few percentage points between adjacent configurations fall within small-sample sampling noise.}
+\label{fig:wilson_ci}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\textwidth]{fig12_prompt_tokens.png}
+\caption{Mean prompt tokens sent to the generator per question across configurations. Fixed and recursive chunkers yield predictable $\approx 900$--$1{,}100$ prompt token footprints, whereas semantic chunks vary more widely in boundary length.}
+\label{fig:prompt_tokens}
+\end{figure}
+
+\subsection{Why Reranking Gains Barely Reached the Answer}
+
+Although cross-encoder reranking gained $+0.091$ MRR across matched pairs, mean generation correctness rose by only $+0.034$ (winning in only 5 of 8 pairs, and dropping from $0.903$ to $0.855$ on \texttt{recursive + vector}). Because Recall@$5$ was already $1.000$ without reranking, the supporting chunk was already present inside the top-5 prompt window; reranking promoted it from rank 2--4 to rank 1, leaving the generator's context set largely unchanged.
+
+\subsection{Taxonomy of Persistent Generation Failures}
+
+Four golden questions never achieved full \texttt{correct} verdicts in any judged configuration (Table~\ref{tab:four_failures}). Three of the four retrieved their exact evidence at rank 1 and failed solely due to \emph{generation completeness} (omitting one clause of a multi-part expected answer, earning \texttt{partially-correct} $= 0.5$), imposing a rough correctness ceiling near $0.90$. Only \texttt{dispute-efw-vs-rate} represented a genuine multi-hop retrieval gap.
+
+\begin{table}[h]
+\centering
+\caption{Analysis of the four golden questions never scored fully \texttt{correct}}
+\label{tab:four_failures}
+\small
+\begin{tabularx}{\textwidth}{l l X}
+\toprule
+\textbf{Question ID} & \textbf{Type} & \textbf{Root Cause} \\
+\midrule
+\texttt{refund-settlement-time} & Factual & Requires both card and bank-debit timelines; LLM returns only one. \\
+\texttt{dispute-initial-status} & Factual & Status and \texttt{due\_by} field sit in one sentence; LLM omits timestamp. \\
+\texttt{invoice-finalise-effect} & Factual & Three consequences of finalising; LLM enumerates one or two. \\
+\texttt{dispute-efw-vs-rate} & Multi-hop & Evidence spans two separate sections; top-5 often misses one hop. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Relevance Gate Calibration \& Out-of-Scope Separation}
+
+Using \texttt{scripts/tune\_threshold.py} over the 31 golden in-scope queries and 12 adversarial out-of-scope queries (including vocabulary-overlapping distractors such as bank-account freezes and mortgages) on \texttt{BAAI/bge-small-en-v1.5} yielded the cosine similarity distributions reported in Table~\ref{tab:gate_calibration}.
+
+\begin{table}[h]
+\centering
+\caption{Cosine similarity distribution separation and live service gate verification}
+\label{tab:gate_calibration}
+\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X r r r r}
+\toprule
+\multicolumn{5}{l}{\textbf{Part A: Calibration Cosine Distribution Separation (\texttt{BAAI/bge-small-en-v1.5})}} \\
+\midrule
+\textbf{Distribution Slice} & \textbf{$n$} & \textbf{Min Sim.} & \textbf{Median Sim.} & \textbf{Max Sim.} \\
+\midrule
+In-Scope (Golden Evaluation Set) & $31$ & $0.691$ & $0.796$ & $0.900$ \\
+Out-of-Scope (All Adversarial Queries) & $12$ & $0.368$ & $0.549$ & $0.720$ \\
+Out-of-Scope (Excluding Gym Membership Probe) & $11$ & $0.368$ & $0.549$ & $0.649$ \\
+\bottomrule
+\end{tabularx}
+\vspace{0.25cm}
+
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X r >{\raggedright\arraybackslash}p{5.0cm}}
+\toprule
+\multicolumn{3}{l}{\textbf{Part B: Live FastAPI Gate Verification Probes ($\tau_{\text{top}}=0.66$, $\tau_{\text{chunk}}=0.60$)}} \\
+\midrule
+\textbf{Live Probe Query} & \textbf{Top Sim.} & \textbf{Observed Service Outcome} \\
+\midrule
+Bank account down (OOD probe) & $0.631$ & Blocked ($8$~ms total, $0$ LLM tokens) \\
+Card refund settlement (in-scope) & $0.888$ & Answered with both card-scheme timings \\
+Represents a bill (min in-scope) & $0.691$ & Answered cleanly with citation \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Excluding one borderline query (\emph{``What is the refund policy for my gym membership?''}, $0.720$, which shares genuine refund-policy semantics), out-of-scope queries peak at $0.649$ against an in-scope floor of $0.691$ (a clean $0.042$ margin). Setting $\tau_{\text{top}} = 0.66$ and $\tau_{\text{chunk}} = 0.60$ admits $31/31$ in-scope queries while blocking $11/12$ out-of-scope queries in $\approx 8$~ms versus $\approx 700$~ms for an answered LLM request.
+
+\section{Local CPU Service Latency \& Embedding Cache Speedup}
+
+Measured against the running CPU-only Docker container via \texttt{scripts/bench\_latency.py} across $150$ retrieval requests (excluding LLM API latency, after 3 warmup queries), Table~\ref{tab:cpu_latency} demonstrates that the two-tier LRU + SQLite cache reduces retrieval latency by slightly more than $50\%$ across every percentile. Cold container startup ($\approx 11$~s one-off model load) is absorbed during \texttt{lifespan} startup.
+
+\begin{table}[h]
+\centering
+\caption{Local Docker CPU retrieval latency ($n = 150$ queries, generation excluded, Intel Core i7-1255U)}
+\label{tab:cpu_latency}
+\small
+\begin{tabular}{l r r r l}
+\toprule
+\textbf{Cache Configuration} & \textbf{$p_{50}$ (ms)} & \textbf{$p_{95}$ (ms)} & \textbf{$p_{99}$ (ms)} & \textbf{Relative Speedup} \\
+\midrule
+Cache Off (\texttt{DOCQA\_CACHE=0}) & $54.8$ & $99.2$ & $142.7$ & $1.00\times$ (baseline) \\
+Cache On (Warm LRU / SQLite) & $\mathbf{26.0}$ & $\mathbf{48.5}$ & $\mathbf{74.7}$ & $\mathbf{2.11\times}$ ($p_{50}$), $\mathbf{2.05\times}$ ($p_{95}$) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Production Configuration Decision}
+
+Synthesising the sweep leaderboard, latency budget, and UI readability led to selecting \texttt{recursive} chunking + \texttt{hybrid} retrieval + \texttt{reranker: off} + \texttt{RelevanceGate: on} ($\tau_{\text{top}}=0.66$) as the default service profile in \texttt{configs/local.yaml}. Although \texttt{recursive\_\_bm25\_\_cross-encoder} led MRR at $0.984$, it purchased $+0.108$ MRR and $+0.016$ correctness over unreranked hybrid at the cost of $+589.5$~ms on GPU (and seconds on CPU). Recursive chunking was preferred over fixed chunking despite a negligible $0.003$ mean MRR gap because recursive chunks align cleanly to Markdown headings and scored higher on faithfulness ($0.970$ vs.\ $0.958$).

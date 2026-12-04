@@ -1,0 +1,160 @@
+% =============================================================================
+%  MAJOR PROJECT REPORT — DOCQA ARENA (DUAL-STAGE RAG & RELEVANCE GATING)
+%  Overleaf-ready LaTeX source (compile with pdfLaTeX x2, or Tectonic)
+% =============================================================================
+\documentclass[12pt,a4paper,oneside]{report}
+
+% === EDIT TEAM & SUPERVISOR DETAILS HERE =====================================
+\newcommand{\ProjectTitle}{DocQA Arena: Decoupling Retrieval, Relevance Gating, and Grounded Generation in Benchmark-Driven Document Question Answering}
+\newcommand{\ShortTitle}{DocQA Arena: Benchmark-Driven Dual-Stage Document Q\&A}
+\newcommand{\AuthorOne}{Harsha Vardhan Reddy Vennapusa}
+\newcommand{\RollOne}{12311094}
+\newcommand{\AuthorTwo}{Varun Nevuri}
+\newcommand{\RollTwo}{12311077}
+\newcommand{\SupervisorName}{Dr. Diddi Kumara Swamy}
+\newcommand{\SupervisorDesignation}{Assistant Professor}
+\newcommand{\DepartmentName}{COMPUTER SCIENCE AND ENGINEERING}
+\newcommand{\InstituteName}{INDIAN INSTITUTE OF INFORMATION TECHNOLOGY SONEPAT}
+\newcommand{\InstituteShort}{Indian Institute of Information Technology, Sonepat}
+\newcommand{\InstituteLocation}{Sonepat, Haryana, India}
+% =============================================================================
+
+% ── Geometry & Spacing ────────────────────────────────────────────────────────
+\usepackage[a4paper, top=25mm, bottom=25mm, left=30mm, right=25mm, headheight=15pt]{geometry}
+\usepackage{times}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{setspace}
+\onehalfspacing
+
+% ── Mathematics ───────────────────────────────────────────────────────────────
+\usepackage{amsmath,amssymb,amsfonts,amsthm}
+\usepackage{bm}
+\usepackage{mathtools}
+
+% ── Graphics & Tables ─────────────────────────────────────────────────────────
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage{colortbl}
+\usepackage{xcolor}
+
+% ── Typography & Layout ───────────────────────────────────────────────────────
+\usepackage{microtype}
+\usepackage{url}
+\usepackage{enumitem}
+\usepackage{parskip}
+\usepackage{tocloft}
+\usepackage{emptypage}
+\usepackage{courier}
+\emergencystretch=2em
+
+% ── Code Listings ─────────────────────────────────────────────────────────────
+\usepackage{listings}
+
+\definecolor{codegreen}{rgb}{0,0.55,0}
+\definecolor{codegray}{rgb}{0.45,0.45,0.45}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.96,0.96,0.97}
+\definecolor{headerblue}{RGB}{46,64,87}
+\definecolor{rowgray}{RGB}{245,245,245}
+
+\lstdefinestyle{pystyle}{
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen}\itshape,
+    keywordstyle=\color{blue}\bfseries,
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codepurple},
+    basicstyle=\ttfamily\small,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=left,
+    numbersep=5pt,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2,
+    frame=single,
+    rulecolor=\color{codegray!30},
+    xleftmargin=1.5em,
+    framexleftmargin=1em,
+}
+\lstset{style=pystyle,language=Python}
+
+% ── Headers & Footers ─────────────────────────────────────────────────────────
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\textit{\ShortTitle}}
+\fancyhead[R]{}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+% ── Chapter / Section Formatting ──────────────────────────────────────────────
+\usepackage{titlesec}
+\titleformat{\chapter}[display]
+  {\normalfont\large\bfseries\centering}
+  {\chaptertitlename\ \thechapter}{10pt}{\Large\bfseries}
+\titlespacing*{\chapter}{0pt}{0pt}{14pt}
+
+\titleformat{\section}
+  {\normalfont\normalsize\bfseries}{\thesection}{1em}{}
+\titlespacing*{\section}{0pt}{14pt}{6pt}
+
+\titleformat{\subsection}
+  {\normalfont\normalsize\bfseries}{\thesubsection}{1em}{}
+\titlespacing*{\subsection}{0pt}{10pt}{4pt}
+
+\titleformat{\subsubsection}
+  {\normalfont\normalsize\bfseries}{\thesubsubsection}{1em}{}
+\titlespacing*{\subsubsection}{0pt}{8pt}{2pt}
+
+% ── Theorem Environments ──────────────────────────────────────────────────────
+\newtheorem{definition}{Definition}[chapter]
+\newtheorem{theorem}{Theorem}[chapter]
+\newtheorem{proposition}{Proposition}[chapter]
+\newtheorem{remark}{Remark}[chapter]
+
+% ── Hyperlinks Setup ──────────────────────────────────────────────────────────
+\usepackage{hyperref}
+\hypersetup{
+    colorlinks=true,
+    linkcolor=black,
+    urlcolor=black,
+    citecolor=black,
+    pdftitle={\ShortTitle},
+    pdfauthor={\AuthorOne, \AuthorTwo},
+}
+
+% ── Algorithm floats ──────────────────────────────────────────────────────────
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+
+% =============================================================================
+\begin{document}
+
+% Front Matter
+\input{title.tex}
+
+\cleardoublepage
+\pagenumbering{arabic}
+\setcounter{page}{1}
+
+% Main Chapters
+\input{chapter1.tex}
+\input{chapter2.tex}
+\input{chapter3.tex}
+\input{chapter4.tex}
+\input{chapter5.tex}
+\input{chapter6.tex}
+\input{references.tex}
+
+\end{document}

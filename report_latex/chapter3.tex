@@ -1,0 +1,140 @@
+% =============================================================================
+%  CHAPTER 3: MATHEMATICAL FORMULATION & PROPOSED FRAMEWORK
+% =============================================================================
+\chapter{Mathematical Formulation \& Proposed Framework}
+\label{chap:mathematical_framework}
+
+\section{System Architecture Overview}
+
+DocQA Arena unifies offline multi-configuration benchmarking and online microservice serving inside a single deterministic pipeline object (\texttt{RAGPipeline}). Figure~\ref{fig:workflow_overview} presents the end-to-end operational flow, highlighting how retrieval and generation are scored along independent diagnostic branches while sharing identical chunking, indexing, and retrieval implementations. Figure~\ref{fig:workflow_architecture} expands the dual-stream hybrid architecture, illustrating the dense semantic stream, lexical BM25 stream, fusion/rerank/gating stage, and dual deployment targets.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig13_workflow_overview.png}
+\caption{End-to-end workflow of DocQA Arena. Both the live FastAPI service and the 18-configuration benchmark sweep invoke \texttt{RAGPipeline.answer()}. Retrieval metrics (Precision@$5$, Recall@$5$, MRR, nDCG@$5$) are scored directly from resolved character-span overlaps prior to generation, while generation metrics (Correctness and Faithfulness) are scored by an LLM judge. The relevance gate operates exclusively in live serving mode.}
+\label{fig:workflow_overview}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig16_workflow_architecture.png}
+\caption{Detailed dual-stream hybrid retrieval and evaluation architecture. Dense embeddings from ChromaDB (backed by the two-tier LRU + SQLite WAL cache) and sparse Okapi BM25 rankings are fused via Reciprocal Rank Fusion while preserving raw cosine similarities in \texttt{semantic\_score}.}
+\label{fig:workflow_architecture}
+\end{figure}
+
+\section{Offset-Preserving Chunking \& Span-Overlap Ground Truth}
+\label{sec:span_ground_truth}
+
+Let a corpus document $D_d$ be represented as an immutable UTF-8 string of length $L_d = |D_d|$. Under any chunking strategy $\sigma \in \{\text{fixed}, \text{recursive}, \text{semantic}\}$, a chunk $c$ is formally a 5-tuple $( \mathrm{id}_c, d, s_c, e_c, \tau_c )$ where $0 \le s_c < e_c \le L_d$ denote exact half-open character offsets such that chunk text equals the exact slice $D_d[s_c : e_c]$, and $\tau_c$ is the regex word-token count.
+
+\begin{definition}[Content-Addressed Chunk Identifier]
+To guarantee deterministic cross-run comparability, every chunk is assigned a 16-hex-character SHA-1 digest derived exclusively from its document, span bounds, and strategy:
+\begin{equation}
+\mathrm{id}_c = \mathrm{SHA\text{-}1}\!\left(d \,\|\, \text{``|''} \,\|\, s_c \,\|\, \text{``|''} \,\|\, e_c \,\|\, \text{``|''} \,\|\, \sigma\right)_{1:16}.
+\label{eq:chunk_id}
+\end{equation}
+\end{definition}
+
+Golden benchmark examples avoid brittle chunk-ID annotations by storing one or more verbatim evidence substrings $\{u_1, \dots, u_r\}$ (separated by \texttt{||} for multi-hop questions). At benchmark initialisation, \texttt{resolve\_spans()} maps each $u_j$ in document $D_d$ to an exact character interval $[s_{g,j}, e_{g,j})$ via exact substring search (falling back to whitespace-normalised alignment if spreadsheet formatting altered spacing). Any unresolved snippet raises a fatal \texttt{ValueError}, preventing silent benchmark shrinkage under corpus drift.
+
+\begin{proposition}[Chunker-Independent Relevance Criterion]
+Let $\mathcal{E}(q) = \{(d, s_{g,j}, e_{g,j})\}_{j=1}^r$ be the resolved evidence spans for golden query $q$. A chunk $c = (\mathrm{id}_c, d_c, s_c, e_c, \tau_c)$ is defined as relevant ($c \in G(q)$) if and only if:
+\begin{equation}
+\exists (d, s_g, e_g) \in \mathcal{E}(q) \quad \text{such that} \quad d_c = d \ \land\ \max(s_c, s_g) < \min(e_c, e_g).
+\label{eq:span_overlap}
+\end{equation}
+Because Equation~(\ref{eq:span_overlap}) depends solely on raw document coordinates $[s_c, e_c)$ and $[s_g, e_g)$, the ground-truth mapping adapts automatically across \texttt{fixed}, \texttt{recursive}, and \texttt{semantic} partitions without human re-labelling.
+\end{proposition}
+
+\section{Dual-Stream Retrieval \& Cosine-Preserving Hybrid Fusion}
+
+For a query $q$, DocQA Arena supports three retrieval modes over the same chunk collection:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Dense Vector Retrieval (\texttt{vector}):} Embeds $q$ via $\mathbf{e}_q = f_\theta(q)$ (reading from the two-tier cache when present) and queries ChromaDB's HNSW cosine space. Returned cosine distances $d_{\cos}(q, c)$ are converted into absolute similarities $s_{\text{vec}}(q, c) = 1 - d_{\cos}(q, c) \in [-1, 1]$.
+
+    \item \textbf{Lexical Retrieval (\texttt{bm25}):} Tokenizes $q$ and all chunks via lowercase alphanumeric matching (\texttt{[a-z0-9]+}) excluding a 31-word stopword set, and ranks chunks with strictly positive scores under Okapi BM25 (Equations~\ref{eq:bm25}--\ref{eq:bm25_idf}) with $k_1 = 1.5$ and $b = 0.75$.
+
+    \item \textbf{Hybrid Retrieval (\texttt{hybrid}):} Fetches the top $k' = 3k_{\text{cand}}$ candidates independently from both \texttt{vector} and \texttt{bm25} streams and merges them using Reciprocal Rank Fusion ($\kappa = 60$). Crucially, whenever a chunk appears in the dense stream, its raw cosine similarity $s_{\text{vec}}(q, c)$ is attached to the fused record as \texttt{semantic\_score}, as detailed in Algorithm~\ref{alg:hybrid_rrf}.
+\end{enumerate}
+
+\begin{algorithm}[H]
+\caption{Cosine-Preserving Hybrid Reciprocal Rank Fusion}
+\label{alg:hybrid_rrf}
+\begin{algorithmic}[1]
+\Require Query $q$, output depth $k_{\text{cand}}$, RRF constant $\kappa = 60$, multiplier $m = 3$
+\State $\mathcal{L}_{\text{vec}} \gets \mathrm{VectorRetriever.retrieve}(q,\ m \cdot k_{\text{cand}})$
+\State $\mathcal{L}_{\text{bm25}} \gets \mathrm{BM25Retriever.retrieve}(q,\ m \cdot k_{\text{cand}})$
+\State Initialise maps $\mathrm{fused}[\cdot] \gets 0.0$, $\mathrm{base}[\cdot] \gets \emptyset$, $\mathrm{sem}[\cdot] \gets \texttt{None}$
+\ForAll{list $\mathcal{L} \in \{\mathcal{L}_{\text{vec}}, \mathcal{L}_{\text{bm25}}\}$}
+    \ForAll{result $r \in \mathcal{L}$}
+        \State $\mathrm{fused}[r.\mathrm{chunk\_id}] \gets \mathrm{fused}[r.\mathrm{chunk\_id}] + \dfrac{1}{\kappa + r.\mathrm{rank}}$
+        \State $\mathrm{base}.\mathrm{setdefault}(r.\mathrm{chunk\_id}, r)$
+        \If{$r.\mathrm{retriever\_name} = \text{``vector''}$}
+            \State $\mathrm{sem}[r.\mathrm{chunk\_id}] \gets r.\mathrm{score}$ \Comment{Preserve absolute cosine similarity}
+        \EndIf
+    \EndFor
+\EndFor
+\State Sort chunk IDs by $(-\mathrm{fused}[c], c)$ and return top $k_{\text{cand}}$ records with $\mathrm{semantic\_score} = \mathrm{sem}[c]$
+\end{algorithmic}
+\end{algorithm}
+
+When optional cross-encoder reranking is enabled, the retriever fetches $k_{\text{cand}} = 20$ candidates and passes all $(q, c.\mathrm{content})$ pairs through \texttt{CrossEncoder} (\texttt{max\_length = 512}, \texttt{batch\_size = 32}), sorting by predicted joint logit score and truncating to the top $k = 5$ passages.
+
+\section{Two-Stage Relevance Gate \& Out-of-Scope Abstention}
+\label{sec:relevance_gate}
+
+As established in Chapter~\ref{chap:literature_review}, RRF scores cannot be thresholded to detect out-of-scope queries because $1/(60 + 1)$ is invariant to query-corpus similarity. DocQA Arena solves this in the serving layer via \texttt{RelevanceGate}, depicted in Figure~\ref{fig:workflow_query_gate}.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig15_workflow_query_gate.png}
+\caption{Live query serving workflow, including the two-tier embedding cache, hybrid RRF retrieval, and the dual-threshold cosine relevance gate. Out-of-scope queries failing $\tau_{\text{top}} = 0.66$ are rejected in $\approx 8$~ms with zero LLM token usage.}
+\label{fig:workflow_query_gate}
+\end{figure}
+
+Let $\mathcal{R} = \{r_1, \dots, r_k\}$ be the retrieved passages and let $\mathcal{R}_{\text{sem}} = \{r \in \mathcal{R} : r.\mathrm{semantic\_score} \neq \texttt{None}\}$ denote the subset carrying an absolute cosine similarity. Note that for pure \texttt{vector} retrieval, \texttt{semantic\_score} defaults to the vector score itself; for \texttt{hybrid} retrieval, it carries the dense branch similarity; and for pure \texttt{bm25} retrieval, $\mathcal{R}_{\text{sem}} = \emptyset$ and the gate abstains safely rather than filtering on uncalibrated lexical scores.
+
+When $\mathcal{R}_{\text{sem}} \neq \emptyset$, the gate evaluates the maximum semantic similarity:
+\begin{equation}
+s_{\max}(q) = \max_{r \in \mathcal{R}_{\text{sem}}} r.\mathrm{semantic\_score}.
+\label{eq:gate_smax}
+\end{equation}
+The dual-threshold gating rule is defined by:
+\begin{equation}
+\mathcal{R}_{\text{kept}}(q) =
+\begin{cases}
+\emptyset, & \text{if } s_{\max}(q) < \tau_{\text{top}} \quad (\text{Out-of-Scope Rejection}), \\[4pt]
+\bigl\{r \in \mathcal{R} : \mathrm{sem}(r) \ge \tau_{\text{chunk}}\bigr\}, & \text{if } s_{\max}(q) \ge \tau_{\text{top}} \quad (\text{Passage Filtering}),
+\end{cases}
+\label{eq:gate_rule}
+\end{equation}
+with calibrated service defaults $\tau_{\text{top}} = 0.66$ and $\tau_{\text{chunk}} = 0.60$ for \texttt{BAAI/bge-small-en-v1.5}. Whenever $\mathcal{R}_{\text{kept}}(q) = \emptyset$, \texttt{RAGPipeline.answer()} bypasses the LLM call completely (\texttt{timings["generation"] = 0.0}) and returns the deterministic refusal: \emph{``The provided documents do not cover this question. No sufficiently relevant passage was found.''}
+
+\begin{remark}[Threshold Asymmetry Principle]
+The top-score threshold $\tau_{\text{top}} = 0.66$ is positioned closer to the observed out-of-scope maximum ($0.649$, excluding one adversarial gym-refund overlap) than to the in-scope minimum ($0.691$). False rejection of an answerable passage is strictly worse than admitting a borderline passage, because the grounded LLM prompt retains the option to decline, whereas the generator can never recover an answer whose evidence was dropped upstream.
+\end{remark}
+
+\section{Strict Grounded Generation \& LLM-as-Judge Scoring}
+
+For accepted queries, retrieved passages are formatted as numbered blocks \texttt{[1] (source: doc\_id)\textbackslash n content} and passed under a strict zero-temperature system prompt instructing the generator (\texttt{llama-3.1-8b-instant} via Groq) to use \emph{only} the provided passages, cite sources inline as \texttt{[1]} or \texttt{[1][3]}, and refuse explicitly if evidence is absent.
+
+In evaluation mode, an LLM judge scores each quadruple $(q, a^*, \hat{a}, \mathcal{R})$ using a constrained JSON schema across two independent ordinal scales:
+\begin{align}
+\text{Correctness}(\hat{a}, a^*) &\in \{\text{``correct''} \mapsto 1.0,\ \text{``partially-correct''} \mapsto 0.5,\ \text{``incorrect''} \mapsto 0.0\}, \label{eq:corr_scale}\\
+\text{Faithfulness}(\hat{a}, \mathcal{R}) &\in \{\text{``faithful''} \mapsto 1.0,\ \text{``partially-faithful''} \mapsto 0.5,\ \text{``unfaithful''} \mapsto 0.0\}. \label{eq:faith_scale}
+\end{align}
+Critically, API outages or daily token-quota errors raise \texttt{JudgeUnavailable} and record \texttt{null} (\texttt{measured = False}) rather than $0.0$. Aggregate correctness and faithfulness are averaged strictly over measured items, and \texttt{judge\_coverage} $= |\mathcal{M}| / N_q$ is tracked alongside every summary so rate-limit dropouts can never masquerade as unfaithful answers.
+
+\section{Resumable 18-Configuration Sweep Protocol}
+
+To explore the design space $\mathcal{C} \times \mathcal{M}_{\text{ret}} \times \mathcal{M}_{\text{rerank}}$ ($3 \times 3 \times 2 = 18$ configurations) within Kaggle's 9-hour GPU session cap, \texttt{eval/run\_sweep.py} implements an idempotent, resumable protocol (Figure~\ref{fig:workflow_eval_sweep}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig14_workflow_eval_sweep.png}
+\caption{Resumable 18-configuration benchmark sweep protocol. Three ChromaDB collections (one per chunker) are shared across all six retriever/reranker combinations, and any configuration with an existing \texttt{summary.json} is skipped on restart.}
+\label{fig:workflow_eval_sweep}
+\end{figure}
+
+Each configuration is mapped to a canonical slug \texttt{\{chunker\}\_\_\allowbreak\{retriever\}\_\_\allowbreak\{reranker|norerank\}} and checks for \texttt{summary.json} prior to execution. Judge verdicts are additionally memoised in \texttt{.verdict\_cache.json} keyed by $\mathrm{SHA\text{-}256}(\text{query} \parallel \text{answer} \parallel \text{context})$ so partial interruptions preserve both retrieval artifacts and judge API quota.
